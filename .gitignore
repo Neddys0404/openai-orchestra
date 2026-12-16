@@ -3,4 +3,4 @@ models/*
 DockerFile
 docker-compose.yml
 
-!models/readme.txt
+!models/.gitkeep

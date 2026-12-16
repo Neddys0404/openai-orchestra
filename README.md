@@ -1,227 +1,334 @@
-# Local AI Gateway
+# OpenAI Orchestra
 
-See the [Basalt and Qwen4 deployment guide](BASALT.md) for optional native inference, routing, Docker, hardware testing and rollback. Existing llama.cpp and remote configurations work unchanged.
+OpenAI Orchestra gives clients one OpenAI-compatible API for local **llama.cpp**, local **Basalt** and **remote** models. Clients can choose a model directly or let a classifier route chat requests. Orchestra starts managed servers on demand, queues requests and releases GPU resources when switching models or generating images.
 
-A high-performance, OpenAI-compatible gateway designed for intelligent routing across multiple local and remote LLM servers. The gateway optimizes VRAM usage by automatically managing model lifecycles—loading required models on demand and unloading idle ones to ensure maximum available GPU memory for your active tasks.
+[Quick start](#quick-start) · [Engine selection](#choose-an-engine-in-configyaml) · [Routing](#switch-engines-without-changing-clients) · [Basalt installation](#install-basalt-and-qwen4) · [API](#use-the-api) · [Images](#image-generation) · [Docker](#docker) · [Services](#persistent-services) · [Troubleshooting](#troubleshooting)
 
-> This project was generated with multiple locally hosted llm models and agents.
+## Quick start
 
----
+Run the commands from the repository root in Bash unless noted. Use Python 3.10+ with venv support. You only need the runtimes for the engines you use. For a remote-only installation, skip local model downloads.
 
-## 🚀 Key Features
-
-### 🧠 Intelligent Auto-Routing
-When configured with `model: "auto"`, the gateway uses a lightweight, persistent LLM classifier to analyze incoming requests and automatically route them to the most appropriate specialized model (e.g., switching between a **Chat** model, a **Coding** model, or an **Image Generation** prompt refiner).
-
-### 💾 Intelligent VRAM Management
-- **On-Demand Loading**: Automatically starts local model servers (like `llama.cpp`) when a request arrives for a specific model.
-- **Idle Unloading**: Automatically stops and unloads models that have been idle longer than the configured `idle_timeout_seconds`.
-- **Persistent Models**: Mark lightweight classifier models as `persistent: true` to keep them resident in memory, ensuring routing is always available without evicting answer models.
-
-### 🔌 Full OpenAI Compatibility
-Seamlessly integrates with any application that supports the OpenAI API standard (e.g., Odysseus, AutoGPT, or custom Python scripts) without requiring code changes.
-- **Chat Completions**: Supports both standard and streaming responses.
-- **Text Completions**: Supports legacy `POST /v1/completions` for editor autocomplete clients.
-- **Models Discovery**: Standard `/v1/models` endpoint that includes automatically discovered image models.
-
-### 🎨 Advanced Image Generation
-Includes a specialized workflow for diffusion models:
-- **Prompt Refinement**: Uses an LLM to expand or improve user prompts before sending them to the image backend.
-- **SD-CLI Integration**: Directly manages local stable diffusion command-line interfaces.
-- **Image Model Aliasing**: Automatically advertises specific model IDs (e.g., `gpt-image-1`) to ensure compatibility with client applications.
-
-### 🛠️ Experimental Tool System
-Allowlist-based execution of local system tools:
-- **Git Support**: Execute status, diff, and log commands via API.
-- **Docker Support**: Manage containers through the gateway.
-
----
-
-## 🏗️ Architecture
-
-The request flow is designed for minimal latency and maximum intelligence:
-
-```text
-                                   OpenAI-Compatible Clients
-                     (Odysseus, Continue, VSCode, OpenAI SDK, etc.)
-                                             |
-              +------------------------------+------------------------------+
-              |                              |                              |
-              |                              |                              |
-              /v1/chat/completions         /v1/completions          /v1/images/generations
-              |                              |                              |
-              |                              |                              |
-              |                              |                     Authorization
-              |                              |                              |
-              +--------------------+---------+                              |
-                                   |                                        |
-                            Authorization                             Request Queue
-                                   |                                        |
-                            Request Queue                             Model Manager
-                                   |                                        |
-                            Session Manager                                 |
-                                   |                                        |
-                     +-----------+-----------+                              |
-                     |                       |                              |
-              Explicit model?           Auto / Gateway                      |
-                     |                       |                              |
-                     |                Intent Classifier                     |
-                     |                (CPU Persistent)                      |
-                     |                       |                              |
-                     |                Router Manager                        |
-                     |                       |                              |
-                     +-----------+-----------+                              |
-                                   |                                        |
-                     +-----------+------------+                             |
-                     |                        |                             |
-                 Chat/Coder            Image Intent                         |
-                     |                        |                             |
-                     |                Prompt Refiner                        |
-                     |                (Chat Model)                          |
-                     |                        |                             |
-                     |                Refined Prompt                        |
-                     |                        |                             |
-                     |                        |                             |
-            Model Lifecycle Manager           |                             |
-       (Start / Stop / Cache / GPU)           |                             |
-                     |                        |                             |
-      +--------------+---------------+        |                             |
-      |                              |        |                             |
-      v                              v        |                             |
- Chat Server                   Coder Server   |                             |
- (llama.cpp)                   (llama.cpp)    |                             |
-      |                              |        |                             |
-      +---------------+--------------+        |                             |
-                      |                       |                             |
-                      |                       +-----------------------------+
-                      |                       |
-                      |                       v
-                      |                Image Backend
-                      |            (sd-cli / FLUX / etc.)
-                      |                       |
-                      |               PNG / Base64 / URL
-                      |                       |
-                      |                       |
-                      |                       |
-                      +------------+----------+
-                                   |
-                            OpenAI Response
+```bash
+python3 -m venv ai-gateway/.venv
+ai-gateway/.venv/bin/python -m pip install -r ai-gateway/requirements.txt
+test -e ai-gateway/config.yaml || cp ai-gateway/config_example.yaml ai-gateway/config.yaml
+export AI_GATEWAY_API_KEY="$(ai-gateway/.venv/bin/python -c 'import secrets; print(secrets.token_urlsafe(32))')"
 ```
 
----
+**Edit `ai-gateway/config.yaml` before starting.** The [full template](ai-gateway/config_example.yaml) includes example host paths and enables image generation. If you only need text, use the example below or disable `image_generation.enabled` and `prompt_refiner.enabled`, remove the `image_gen` route and remove its label from `gateway.classifier_labels`. Enabled image paths are checked at startup.
 
-## 📦 Installation & Running Without Persistent Setup
+Start one worker. Keep the same API key available to your client. The command runs in the foreground.
 
-For persistent setup please refer to /ai-gateway/README.md.
+```bash
+(cd ai-gateway && .venv/bin/python -m uvicorn app:app --host 127.0.0.1 --port 8000)
+```
 
-### Prerequisites
-- **Python 3.10+**
-- **llama.cpp** (or other OpenAI-compatible local servers) installed and available in your path.
-- **Stable Diffusion CLI** (optional, for image generation).
+Point clients at `http://127.0.0.1:8000/v1`. Interactive API documentation is at [localhost:8000/docs](http://127.0.0.1:8000/docs). To try a separate configuration, export `ORCHESTRA_CONFIG` with its absolute path before launching. Restart the worker after changing YAML. Multiple workers would compete for the same ports and GPU.
 
-### Setup
-1.  **Create a Virtual Environment**:
-    ```bash
-    python -m venv .venv
-    # Windows:
-    .venv\Scripts\activate
-    # Linux/macOS:
-    source .venv/bin/activate
-    ```
+## Choose an engine in config.yaml
 
-2.  **Install Dependencies**:
-    ```bash
-    pip install -r ai-gateway/requirements.txt
-    ```
+Set **`models.<public-id>.engine`** for each model. You can mix engines in one file. The request's `model` field selects a public ID or chat route. The gateway uses `upstream_model` when talking to the server, defaulting to the public ID.
 
-3.  **Configure the Gateway**:
-    Copy `ai-gateway/config_example.yaml` to `ai-gateway/config.yaml` and update your model endpoints, paths, and start commands.
+| What you want | Engine | How Orchestra connects |
+| --- | --- | --- |
+| Load a local GGUF | `llama.cpp` | Launches `start_command` if the endpoint is unavailable |
+| Load a local Qwen4 pack | `basalt` | Generates a private v2 config from the nested `basalt` block and runs `basalt serve` |
+| Use an existing OpenAI-compatible server | `remote` | Connects to `endpoint` without launching a process |
+| Use an existing Basalt server | `basalt` | Omit the nested block and `start_command`. The alias must already be loaded |
 
-4.  **Set Environment Variables**:
-    The gateway requires an API key for secure network exposure:
-    ```bash
-    # Linux/macOS
-    export AI_GATEWAY_API_KEY="your-secure-secret-here"
-    # Windows (PowerShell)
-    $env:AI_GATEWAY_API_KEY="your-secure-secret-here"
-    ```
+Existing entries without `engine` use `llama.cpp` when a startup command is present and `remote` otherwise. Always declare Basalt explicitly. A remote entry cannot have a startup command.
 
-5.  **Launch**:
-    ```bash
-    uvicorn ai-gateway.app:app --host 0.0.0.0 --port 8000
-    ```
+### Minimal remote-only example
 
----
-## ⚙️ Configuration (`config.yaml`)
+If you already have an OpenAI-compatible server on port 8080, this is a complete configuration for explicit requests. Replace the upstream ID with one returned by that server's `GET /v1/models`. Send `"model":"remote-chat"` to Orchestra. The server must be reachable from the gateway.
 
-The gateway is highly configurable via a YAML file. Key sections include:
+```yaml
+gateway:
+  api_key_env: AI_GATEWAY_API_KEY
+  require_api_key: true
+models:
+  remote-chat:
+    engine: remote
+    endpoint: http://127.0.0.1:8080/v1
+    upstream_model: my-hosted-model
+```
 
-| Section | Purpose | Example Use Case |
-| :--- | :--- | :--- |
-| `gateway` | Core runtime settings | Setting `idle_timeout_seconds` or the API key environment variable name. |
-| `models` | Registry of all available models | Defining endpoints, startup commands for local servers, and persistence status. |
-| `routes` | Mapping intent to models | Assigning keywords (e.g., "code", "draw") to specific model IDs. |
-| `prompt_refiner` | LLM-based prompt enhancement | Configuring the LLM used to improve image generation prompts. |
-| `image_generation`| SD-CLI and Diffusion settings | Setting paths to `.gguf` models, VAEs, and CLIP weights. |
-| `tools` | Experimental tool access | Enabling/disabling Git or Docker tool execution. |
+### Complete mixed-engine example
 
----
+Replace the paths, remote address and remote model ID with your own. Remove unused entries and update any routes that refer to them. Use a separate port for each server, include `/v1` in each endpoint and match the launch address and port. Set `REMOTE_API_KEY` in the gateway environment if using the authenticated remote entry.
 
-## 📡 API Endpoints
+```yaml
+gateway:
+  api_key_env: AI_GATEWAY_API_KEY
+  require_api_key: true
+  request_timeout: 600
+  idle_timeout_seconds: 600
+  max_concurrent_requests: 10
+  classifier_model: classifier
+  classifier_timeout: 20
+  classifier_labels: [chat, coder]
 
-### OpenAI Compatible
-*   `POST /v1/chat/completions`: Primary endpoint for chat interactions (supports streaming).
-*   `POST /v1/completions`: Legacy text completion for editor autocomplete clients.
-*   `GET  /v1/models`: Lists all available models, including automatically discovered image models.
-*   `POST /v1/images/generations`: Triggers the image generation workflow (SD-CLI).
+models:
+  classifier:
+    engine: llama.cpp
+    endpoint: http://127.0.0.1:9000/v1
+    persistent: true
+    start_command:
+      - /opt/llama.cpp/build/bin/llama-server
+      - -m
+      - /srv/models/classifier.gguf
+      - --host
+      - 127.0.0.1
+      - --port
+      - "9000"
+      - -ngl
+      - "0"
 
-### System & Experimental
-*   `GET  /health`: Returns status of the gateway and managed processes.
-*   `POST /tool/{tool_name}`: Executes allowlisted commands (e.g., `git`, `docker`).
+  local-chat:
+    engine: llama.cpp
+    endpoint: http://127.0.0.1:8001/v1
+    start_command: ["/opt/llama.cpp/build/bin/llama-server", "-m", "/srv/models/chat.gguf", "--host", "127.0.0.1", "--port", "8001", "-c", "8192"]
 
----
+  qwen4-basalt:
+    engine: basalt
+    endpoint: http://127.0.0.1:8010/v1
+    upstream_model: qwen4
+    startup_timeout: 300
+    timeout: 600
+    idle_timeout_seconds: 300
+    persistent: false
+    defaults: {reasoning_effort: none}
+    basalt:
+      executable: /opt/basalt/bin/basalt
+      working_directory: /opt/basalt
+      model_path: /models/Qwen4-35B-A3B-Basalt/Qwen4-35B-A3B-NVFP4.basalt
+      host: 127.0.0.1
+      port: 8010
+      gpu: 0
+      kv: int8
+      max_context: 8192
+      env: {}
+      extra_args: []
+      model_options: {}
+      server_options: {}
 
-## 🤖 Models
+  remote-chat:
+    engine: remote
+    endpoint: https://inference.example.org/v1
+    upstream_model: my-hosted-model
+    api_key_env: REMOTE_API_KEY
+    health_path: /models
 
-The gateway provides intelligent model management for both local and remote models.
+routes:
+  chat:
+    model: local-chat
+    keywords: []
+  coder:
+    model: qwen4-basalt
+    keywords: [code, firmware, esp32, stm32, python, docker]
+```
 
-### Local vs Remote
-- **Local Models**: Managed via the `start_command` in `config.yaml`. The gateway handles starting the processes and releasing their VRAM when idle.
-- **Remote Models**: Any standard OpenAI-compatible endpoint can be added as a model provider.
+For **one model without automatic routing**, keep the gateway authentication settings and the desired model entry. Remove `routes` and all three `classifier_*` settings. Send the exact model ID on each request. Avoid naming the only model `chat` because the default classifier ID is `chat` and the classifier is hidden from discovery.
 
-### Intelligent Routing (`model: "auto"`)
-When `model` is set to `"auto"` (or omitted), the gateway uses its internal LLM classifier to determine the intent of the request and routes it to the most appropriate configured route.
+For **llama.cpp**, install [llama-server](https://github.com/ggml-org/llama.cpp/tree/master/tools/server) or use the supplied Docker builds. Prefer a list of strings for `start_command`. Use absolute paths in lists because the shell does not expand `~` or `$HOME`. Legacy string commands run in a shell. Keep the server in the foreground.
 
-### Model Lifecycle & Persistence
-- **Automatic Loading**: Models are launched on demand when first requested.
-- **Idle Unloading**: Managed models that have not been used for a configurable period (`idle_timeout_seconds`) are automatically shut down to free up GPU VRAM.
-- **Persistence**: By setting `persistent: true` in the configuration, you can keep essential models (like the classifier) resident in memory at all times.
+For **remote servers**, the default health probe appends `/models` to the endpoint. Set `health_path` if your provider uses another path under that endpoint. A model's `api_key_env` supplies upstream bearer authentication independently of the gateway key. Omit it for unauthenticated servers.
 
----
+### Switch engines without changing clients
 
-## 🛠️ Tool System (Experimental)
+In the example, a chat request with `"model":"coder"` uses Basalt. Change only **`routes.coder.model`** and restart the gateway to switch that route.
 
-The Tool System allows you to extend your AI workflow with local system commands. Currently experimental and require explicit enablement in the configuration file.
+| Value of `routes.coder.model` | Destination for `coder` and automatically classified coding requests |
+| --- | --- |
+| `qwen4-basalt` | Basalt with upstream alias `qwen4` |
+| `local-chat` | Local llama.cpp server |
+| `remote-chat` | Remote server with upstream ID `my-hosted-model` |
 
-| Tool | Allowed Commands (Configurable) |
-| :--- | :--- |
-| **Git** | `status`, `diff`, `log`, `branch` |
-| **Docker** | `ps`, `images` |
+To switch **per request** without restarting, send `local-chat`, `qwen4-basalt` or `remote-chat` directly. Use distinct names for routes and models because chat resolves route names first. Legacy text completions require a registry ID directly.
 
-*Note: Tools are executed as subprocesses and require the gateway to have appropriate system permissions.*
+For chat, `auto`, `gateway` or an omitted model asks the classifier to choose a route. The classifier must first become available. If the classification call fails or returns an unknown label, keyword fallback checks user messages in route order, then uses `chat` or the first route. If configured, `classifier_labels` must match the route names exactly. A remote classifier receives conversation context.
 
----
+### Lifecycle and resource management
 
-## ⚠️ Limitations & Troubleshooting
+- Discovery does not load weights. A managed Basalt launch checks root `/health` and the alias, loading, loaded and asleep fields in `/v1/status`. A successful HTTP status alone is insufficient.
+- `startup_timeout` limits model startup. `timeout` sets the upstream request timeout and defaults to `gateway.request_timeout`. Timeouts are in seconds.
+- The chat and completion semaphore limits admitted requests. One shared lock serializes inference and image jobs. Streams retain the lock through completion or disconnect.
+- A new managed launch stops other nonpersistent servers first. Idle checks run every five seconds. Per-model `idle_timeout_seconds` overrides the gateway setting. Graceful shutdown stops owned process groups. Externally started servers remain under operator control.
+- A persistent CPU classifier on a separate port stays warm after first use during normal switching. Persistent GPU models can prevent another model from fitting. A persistent Basalt process blocks other managed launches. Image generation releases all owned models, including the classifier.
 
-### Known Limitations
-*   **Experimental Tools**: The Tool System is currently in development and should be used with caution.
-*   **Image Generation Performance**: Running SD-CLI on CPU is significantly slower; high-performance setups require dedicated GPU allocation for the diffusion process.
-*   **llama-server process persistent**: Reloading the llama-server parameters sometimes requires pkill llama-server as it was not killed when the service is stopped.
+## Install Basalt and Qwen4
 
-### Common Issues
-*   **401 Unauthorized**: Ensure `AI_GATEWAY_API_KEY` matches your request's Bearer token.
-*   **503 Service Unavailable**: Occurs if a model fails to start within its configured `startup_timeout`. Check the gateway logs for startup command errors.
-*   **VRAM Exhaustion**: If models are not unloading, verify that they were started via the `start_command` in `config.yaml` so the gateway can manage their lifecycle.
+The optional Linux installation below uses **Basalt v0.8.0**. For native use, set the example’s executable to the absolute path of `$BASALT_ROOT/bin/basalt`, working directory to the absolute installation directory and model path to the absolute value of `$PACK`. YAML does not expand these environment variables.
 
----
+Use Linux x86-64 with AVX2, Blackwell SM 12.0, R580 or newer and CUDA 13 with cuBLAS. Ubuntu 24.04 meets the archive's glibc 2.38 and GCC 13 runtime minimums. Ubuntu 22.04 needs a container or source build. Leave system RAM for offloaded experts and GPU headroom for KV, context and other workloads. Use an SSD for Qwen4's n-gram table. Check [platforms](https://github.com/jesdga95/basalt/blob/v0.8.0/docs/platforms.md) for other architectures.
+
+With [uv](https://docs.astral.sh/uv/getting-started/installation/) on PATH, run as the service account. Choose a fresh installation directory. The locked server environment needs Python 3.12 or later.
+
+```bash
+export BASALT_ROOT="$HOME/basalt-0.8.0"
+mkdir "$BASALT_ROOT"
+(
+  set -e
+  cd "$BASALT_ROOT"
+  curl -fL https://github.com/jesdga95/basalt/releases/download/v0.8.0/basalt-v0.8.0-linux-x64.tar.gz -o release.tgz
+  echo 'f398fc998b1d54136c400684607c6e0ee2bb2c4169f179c700976c7da0da85bd  release.tgz' | sha256sum -c -
+  tar xzf release.tgz --strip-components=1
+  uv sync --frozen --python 3.12
+  bin/basalt doctor
+)
+```
+
+For a source installation with CUDA 13 development tools, CMake 3.30+, Ninja and GCC 13+, use `git clone --branch v0.8.0 --depth 1 https://github.com/jesdga95/basalt "$BASALT_ROOT"` in place of the archive step, then `(cd "$BASALT_ROOT" && cmake --workflow --preset release && bin/basalt doctor)`.
+
+From the repository root, use the following commands to download the pack only if absent and verify every section. An empty list of failed sections indicates success.
+
+```bash
+export PACK="$PWD/models/Qwen4-35B-A3B-Basalt/Qwen4-35B-A3B-NVFP4.basalt"
+test -s "$PACK" || uv tool run --from huggingface-hub hf download jesdga/Qwen4-35B-A3B-Basalt Qwen4-35B-A3B-NVFP4.basalt --local-dir "$(dirname "$PACK")"
+test -r "$PACK" && ls -lh "$PACK"
+(cd "$BASALT_ROOT" && .venv/bin/python -c 'from tools.model_file import verify_all; import sys; bad=verify_all(sys.argv[1]); print("Failed sections", bad); sys.exit(bool(bad))' "$PACK")
+```
+
+### Basalt options
+
+- Explicit request fields override `defaults`. Omitted sampling fields use the engine defaults. Qwen4 accepts `none`, `low`, `medium`, `high` and `max` (medium maps to high, max to xhigh). Use `none` for short checks. Reasoning consumes the output budget. Tools, schemas, thinking and image parts pass through. Set `model_options: {vision: dynamic}` for image input on a compatible pack. Basalt validates native features. Use one choice per request.
+- Use native hyphenated keys in [advanced settings](https://github.com/jesdga95/basalt/blob/v0.8.0/docs/configuration/index.md). Use strings for environment values and individual argument tokens. Avoid duplicate settings. Orchestra owns idle shutdown. The optional model credential is read from the environment and passed via a private key file. Bind managed servers to loopback.
+- For an existing single-model v2 file use `basalt.config_file` instead of generated model/server fields. Match the alias and binding. A trusted top-level `start_command` overrides generation entirely and must handle its own configuration and authentication. Prefer an argv list. Legacy strings run in a shell.
+- For external Basalt keep `engine: basalt`, endpoint, alias and optional key, omitting both the nested block and command. It must already be loaded. Use `engine: remote` for generic OpenAI endpoints.
+
+## Use the API
+
+Use the mixed-engine example and export the same gateway key in the client shell. The last example runs the OpenAI Python SDK through uv.
+
+```bash
+base=http://127.0.0.1:8000
+auth="Authorization: Bearer $AI_GATEWAY_API_KEY"
+curl -fsS "$base/health"
+curl -fsS -H "$auth" "$base/v1/models"
+curl -N -H "$auth" -H 'Content-Type: application/json' "$base/v1/chat/completions" -d '{"model":"qwen4-basalt","stream":true,"reasoning_effort":"none","messages":[{"role":"user","content":"Reply ready"}]}'
+curl -sS -H "$auth" -H 'Content-Type: application/json' "$base/v1/chat/completions" -d '{"model":"auto","messages":[{"role":"user","content":"Implement an STM32 FreeRTOS task."}]}'
+curl -sS -H "$auth" -H 'Content-Type: application/json' "$base/v1/completions" -d '{"model":"qwen4-basalt","prompt":"Hello","max_tokens":8}'
+uv run --no-project --with openai python - <<'PY'
+import os
+from openai import OpenAI
+client = OpenAI(base_url="http://127.0.0.1:8000/v1", api_key=os.environ["AI_GATEWAY_API_KEY"])
+print(client.chat.completions.create(model="qwen4-basalt", reasoning_effort="none",
+    messages=[{"role":"user","content":"Reply ready"}]))
+PY
+```
+
+| Endpoint | Behavior |
+| --- | --- |
+| `GET /v1/models` | Lists configured IDs except the classifier, plus `auto` and enabled image IDs. Route aliases are not added separately. |
+| `POST /v1/chat/completions` | Chat, automatic routing and optional SSE streaming. Support for tools, schemas and multimodal input depends on the selected engine and model. |
+| `POST /v1/completions` | Legacy text completion with a string prompt, explicit registry ID and optional streaming or `suffix`. |
+| `POST /v1/images/generations` | Direct image generation using the configured diffusion runtime. |
+| `GET /health` | Gateway status, model state, managed processes and request activity. |
+| `GET /health/metrics` | Request count and uptime in JSON. |
+| `GET /health/readiness` | Checks the configured classifier and image configuration. A cold classifier can return 503 until first use. |
+
+Send a stable, unique `X-Session-ID` header on chat requests to reuse conversation context. Use a different ID per conversation. The gateway stores sessions under `gateway.session_directory` (default `ai-gateway/sessions`) and keeps `gateway.max_recent_messages` recent messages (default 20). Protect these files like chat history.
+
+### Image generation
+
+Use the `image_generation` section in the [full template](ai-gateway/config_example.yaml). Set `enabled: true`, provide the executable path in `sd_cli`, and set `diffusion_model`, `vae`, `llm` and a writable `output_directory`. The template uses CPU-only inference and CPU offload. To use CUDA, set `cpu_only: false` and review the offload flags and `cuda_visible_devices`.
+
+```bash
+curl -fsS http://127.0.0.1:8000/v1/images/generations \
+  -H "Authorization: Bearer $AI_GATEWAY_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"prompt":"A reading nook in morning light","size":"1024x1024","n":1,"response_format":"url"}'
+```
+
+The direct endpoint runs one job without classification or refinement. The default output is `b64_json`. Signed URLs work without a bearer token until expiration (300 seconds by default). Treat them as private. Set `image_generation.base_url` to the public origin behind a proxy. Signing uses `signed_url_secret` or the gateway API key. Choose the advertised image ID or an alias such as `gpt-image-1` in your client's image settings.
+
+For images through chat, use `auto` with the template's `image_gen` route and classifier label. Its model must be a registered text model. The optional refiner uses `prompt_refiner.model` and [the system prompt](ai-gateway/prompts/image_prompt_refiner.txt). Set `fallback_to_original_prompt: false` to fail if refinement fails. Chat returns a link to the generated image.
+
+### Experimental local tools
+
+`tools.enabled` defaults to false. The authenticated endpoints `POST /tool/git` and `POST /tool/docker` accept a JSON command such as `{"command":"status"}` for Git. The corresponding `allowed_git_commands` and `allowed_docker_commands` lists control access. Commands run with the gateway account's permissions. Keep these endpoints disabled for untrusted clients. Model-generated tool calls are separate from this API.
+
+## Docker
+
+Run Compose from the repository root. Prepare `ai-gateway/config.yaml` and set `AI_GATEWAY_API_KEY` in the shell or a private root `.env` file. The supplied Compose files forward the gateway key. Add any upstream environment variables to the service explicitly. Choose **one** deployment.
+
+| Build | Compose arguments | Included runtimes |
+| --- | --- | --- |
+| CPU | `-f docker-compose.yml.cpuonly` | CPU llama.cpp |
+| NVIDIA | `-f docker-compose.yml.gpu` | CUDA llama.cpp and stable-diffusion.cpp |
+| NVIDIA with Basalt | `-f docker-compose.yml.gpu -f compose.basalt.yaml` | GPU build plus Basalt v0.8.0 and its locked Python environment |
+
+Place weights under the ignored [models directory](models/) and use **container paths** in YAML. The read-only mount maps `./models` to `/models`. Use `/opt/llama.cpp/build/bin/llama-server`, `/opt/stable-diffusion.cpp/build/bin/sd-cli` and the Basalt paths from the mixed example. Disable image generation on the CPU build. Logs under `/app/logs` persist in `./logs`. Add writable mounts for `/app/sessions` and `/app/ImageGen` if those files must survive container replacement. Inside Docker, loopback refers to the container.
+
+For GPU deployments, install the host driver and follow [NVIDIA's Container Toolkit instructions](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) for your distribution and Docker runtime. Verify GPU access before building.
+
+```bash
+nvidia-smi
+docker run --rm --gpus all nvidia/cuda:13.1.1-runtime-ubuntu24.04 nvidia-smi
+```
+
+The following Bash example selects Basalt with BuildKit. For another build, replace the array contents with the appropriate Compose arguments and skip unavailable runtime checks. Builds do not download model weights.
+
+```bash
+files=(-f docker-compose.yml.gpu -f compose.basalt.yaml)
+docker compose "${files[@]}" config -q
+docker compose "${files[@]}" build
+docker compose "${files[@]}" run --rm ai-gateway llama-server --version
+docker compose "${files[@]}" run --rm ai-gateway sd-cli --help
+docker compose "${files[@]}" run --rm ai-gateway /opt/basalt/bin/basalt doctor
+docker compose "${files[@]}" up -d
+docker compose "${files[@]}" ps
+docker compose "${files[@]}" logs -f ai-gateway
+```
+
+Stop the deployment with `docker compose "${files[@]}" down` in the same shell. The GPU overlay enables an init process and a two-minute shutdown grace period.
+
+## Persistent services
+
+Choose one startup method. The supplied services and Compose publish port 8000 on all interfaces. Restrict access with a firewall and use TLS for remote clients. Keep upstream servers on loopback where possible. Protect health and documentation routes at the proxy because those routes do not require the gateway bearer key.
+
+Native scripts expect `ai-gateway/.venv` and a trusted `~/.config/local-ai/gateway.env` file with one `KEY=value` per line. Save the generated key once, then add any upstream credentials privately. The following preserves an existing file. If one already exists, use its key for clients.
+
+```bash
+mkdir -p "$HOME/.config/local-ai"
+env_file="$HOME/.config/local-ai/gateway.env"
+test -e "$env_file" || (umask 077 && printf 'AI_GATEWAY_API_KEY=%s\n' "${AI_GATEWAY_API_KEY:?Set the gateway key first}" > "$env_file")
+chmod 600 "$env_file"
+```
+
+| Startup method | Install or start from the repository root | Inspect |
+| --- | --- | --- |
+| Linux systemd user service | `bash ai-gateway/scripts/install-systemd-user-service.sh` | `systemctl --user status ai-gateway` and `journalctl --user -u ai-gateway -f` |
+| Interactive Bash with tmux | `bash ai-gateway/scripts/ensure-local-ai.sh` | `tmux attach -t local-ai` and `tail -f ai-gateway/logs/gateway.log` |
+| macOS desktop login | `bash ai-gateway/scripts/install-launchd-user-service.sh` from the desktop session | `launchctl print "gui/$(id -u)/local.ai-gateway"` |
+| Headless macOS | `sudo bash ai-gateway/scripts/install-launchd-headless-service.sh` from the target user's session | `launchctl print system/local.ai-gateway` |
+
+On Linux, `loginctl enable-linger "$USER"` optionally keeps the user service running after logout. For tmux on interactive login, add `bash "$HOME/openai-orchestra/ai-gateway/scripts/ensure-local-ai.sh"` to `~/.bashrc` with the correct checkout path. On macOS use llama.cpp or a remote engine and check `ai-gateway/logs/` for launchd output.
+
+## Testing and upgrades
+
+Run regression tests with the example registry, independently of your production configuration. The optional hardware test uses a temporary configuration and loopback port. It needs the GPU free and the `BASALT_ROOT` and `PACK` variables from installation.
+
+```bash
+(cd ai-gateway && ORCHESTRA_CONFIG=config_example.yaml .venv/bin/python -m unittest discover -s tests)
+(cd ai-gateway && .venv/bin/python -m tests.hardware_smoke "$BASALT_ROOT" "$PACK")
+```
+
+Append the absolute llama-server and GGUF paths as two more arguments to the hardware test to verify switching in both directions. The test checks model discovery, cold inference, warm streaming, process reuse and idle release.
+
+Before upgrading, record `git rev-parse HEAD` and back up the private YAML outside the checkout. Run `git pull --ff-only origin main`, update the gateway dependencies using the quick-start command and run the tests. Validate edited paths before restarting your chosen service. For systemd use `systemctl --user restart ai-gateway`. To roll back, restore the saved YAML and restart. For a code rollback deploy the recorded revision in a separate checkout.
+
+## Troubleshooting
+
+| Symptom | What to check |
+| --- | --- |
+| Startup reports a missing image file | Fix the template paths or disable image generation before starting the gateway. |
+| 401 or upstream authentication failure | Compare the client's bearer key with the gateway key. Check the model's separate `api_key_env` in the running service. |
+| 400 for an unknown model | Check `GET /v1/models`. Use the public registry ID for legacy completions. |
+| 503 or slow cold starts | Check `GET /health`, startup timeout, executable permissions and server logs. Verify the classifier can start for automatic routing. |
+| Basalt responds but stays unavailable | Compare the configured alias with the loaded model and check the loading and sleep states. Verify the pack and run `basalt doctor`. |
+| Memory remains allocated | Check managed PIDs, persistent models, active streams and separately started servers. Stop external servers through their own service manager. |
+| No GPU in Docker | Confirm host GPU access, toolkit configuration and selection of the GPU Compose file. |
+
+Health reports last observed state, ownership, progress, PID, idle and startup seconds and last failure. Inspect service stderr and Basalt's reported engine log on startup errors. Check `ss -ltnp`, `nvidia-smi`, `free -h`, `ldconfig -p | grep cublas` and `"$BASALT_ROOT/bin/basalt" doctor`. Check the alias in `curl -sS http://127.0.0.1:8010/v1/status` with upstream authorization if configured. Reduce context or free memory on allocation failures.
+
+For comparisons, use equivalent packs and report quantization differences. Fix context, prompt, token budget, temperature, top-p and thinking. Run one cold request then several warm streams per backend. Measure elapsed time to first nonempty content delta and to completion using a monotonic clock. Record server prompt and generation rates from timing fields or engine logs. Sample GPU memory with `nvidia-smi --query-gpu=memory.used --format=csv -lms 200` and available RAM with `vmstat 1`. Compare peak changes against idle baselines. Time unload from the stop log to port closure and memory recovery.
