@@ -222,9 +222,10 @@ class Control:
                 "max_context": p.context,
                 "gpu": p.gpu,
                 "kv": p.kv,
+                "model_options": {"fit-max-tokens": True},
             }
             if p.vision:
-                settings["model_options"] = {"vision": "dynamic"}
+                settings["model_options"]["vision"] = "dynamic"
             cwd = self.cfg.get("basalt_directory", old.basalt.get("working_directory"))
             if cwd:
                 settings["working_directory"] = cwd

@@ -180,7 +180,7 @@ models:
       max_context: 8192
       env: {}
       extra_args: []
-      model_options: {}
+      model_options: {fit-max-tokens: true}
       server_options: {}
 
   remote-chat:
@@ -232,6 +232,8 @@ For chat, `auto`, `gateway` or an omitted model asks the classifier to choose a 
 The optional Linux installation below uses **Basalt v0.8.0**. For native use, set the example’s executable to the absolute path of `$BASALT_ROOT/bin/basalt`, working directory to the absolute installation directory and model path to the absolute value of `$PACK`. YAML does not expand these environment variables.
 
 Use Linux x86-64 with AVX2, Blackwell SM 12.0, R580 or newer and CUDA 13 with cuBLAS. Ubuntu 24.04 meets the archive's glibc 2.38 and GCC 13 runtime minimums. Ubuntu 22.04 needs a container or source build. Leave system RAM for offloaded experts and GPU headroom for KV, context and other workloads. Use an SSD for Qwen4's n-gram table. Check [platforms](https://github.com/jesdga95/basalt/blob/v0.8.0/docs/platforms.md) for other architectures.
+
+**Context and output limits** share one token budget. Dashboard-managed Basalt profiles enable `fit-max-tokens` so Basalt can reduce the output cap to the remaining space. For YAML-managed models, add `fit-max-tokens: true` under `basalt.model_options` alongside any vision settings. With a 262144 context, an Unsloth output limit of 258944 leaves only 3200 tokens for input and overhead before fitting. For everyday chat, try 8192 output tokens. If the input itself is too long, shorten the history or reduce attachments.
 
 **Video input** uses FFmpeg shared libraries in the same environment as Basalt. The Basalt Docker target includes them. Rebuild and recreate older containers with the same Compose overlays. For native Ubuntu 24.04, run `sudo apt install libavformat60 libavcodec60 libavutil58 libswscale7` and restart Basalt. A `video off` warning about missing libraries affects video only. No extra model is needed.
 

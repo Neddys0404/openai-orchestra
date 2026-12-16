@@ -31,6 +31,7 @@ class UpstreamClient:
     async def stream(self, endpoint, payload, timeout, path="/chat/completions"):
         body, headers = self._prepare(payload)
         done = False
+        error_type = "server_error"
         try:
             async with httpx.AsyncClient(timeout=timeout, headers=headers) as client:
                 async with client.stream(
@@ -65,8 +66,16 @@ class UpstreamClient:
                 if isinstance(error, httpx.HTTPStatusError)
                 else "Upstream stream failed"
             )
+            if isinstance(error, httpx.HTTPStatusError) and error.response.status_code == 400:
+                try:
+                    detail = error.response.json()["error"]["message"]
+                except (ValueError, KeyError, TypeError):
+                    detail = None
+                if isinstance(detail, str) and detail.strip():
+                    message += ": " + detail[:1024]
+                error_type = "invalid_request_error"
         yield (
             "data: "
-            + json.dumps({"error": {"type": "server_error", "message": message}})
+            + json.dumps({"error": {"type": error_type, "message": message}})
             + "\n\ndata: [DONE]\n\n"
         ).encode()

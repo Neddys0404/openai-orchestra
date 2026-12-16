@@ -120,6 +120,7 @@ class DashboardTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(task.done())
             await task
             self.assertEqual(m.registry.get("chat").basalt["max_context"], 2048)
+            self.assertTrue(m.registry.get("chat").basalt["model_options"]["fit-max-tokens"])
             self.assertEqual(m.registry.get("chat").prepare({})["temperature"], 0)
             other = Control(
                 ModelManager(self.config), self.models, self.root / "private"

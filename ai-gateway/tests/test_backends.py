@@ -148,6 +148,24 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn(b'"model": "b"', chunks)
             self.assertTrue(chunks.endswith(b"[DONE]\n\n"))
 
+    async def test_stream_rejection(self):
+        client = UpstreamClient(self.m.registry)
+        real = httpx.AsyncClient
+        for content, message in [
+            (b'{"error":{"message":"prompt exceeds context"}}', "Upstream HTTP 400: prompt exceeds context"),
+            (b"<html>proxy error</html>", "Upstream HTTP 400"),
+        ]:
+            transport = httpx.MockTransport(lambda req: httpx.Response(400, content=content))
+            with patch("llm.client.httpx.AsyncClient", side_effect=lambda **kw: real(transport=transport, **kw)):
+                chunks = [chunk async for chunk in client.stream(
+                    self.b.endpoint, {"model": "b", "stream": True}, 10
+                )]
+            data = b"".join(chunks)
+            error = json.loads(data.splitlines()[0][6:])["error"]
+            self.assertEqual(error["message"], message)
+            self.assertEqual(error["type"], "invalid_request_error")
+            self.assertTrue(data.endswith(b"[DONE]\n\n"))
+
     async def test_auto(self):
         router = RouterManager({"coder": {"model": "b"}}, self.m.registry, "cpu")
         router.classifier.classify = AsyncMock(return_value="coder")
