@@ -1,0 +1,11 @@
+.git
+.env
+models
+logs
+**/*.swp
+**/__pycache__
+ai-gateway/.venv
+ai-gateway/config.yaml
+ai-gateway/logs
+ai-gateway/sessions
+ai-gateway/ImageGen

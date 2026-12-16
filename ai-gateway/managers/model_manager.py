@@ -3,6 +3,10 @@ from __future__ import annotations
 import asyncio
 import os
 import signal
+import tempfile
+import socket
+from urllib.parse import urlsplit
+from models.backends import launch, probe
 import subprocess
 import time
 import logging
@@ -16,25 +20,38 @@ from models.registry import ModelRegistry
 
 logger = logging.getLogger(__name__)
 
+
 class ModelManager:
     """Serializes GPU model switching and owns only processes it launches."""
 
     def __init__(self, config_path: str | Path | None = None):
         config_path = Path(config_path or Path(__file__).parents[1] / "config.yaml")
-        self.config: dict[str, Any] = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+        self.config: dict[str, Any] = (
+            yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+        )
         gateway_config = self.config.setdefault("gateway", {})
         api_key_env = gateway_config.get("api_key_env")
         if api_key_env and not gateway_config.get("api_key"):
             gateway_config["api_key"] = os.getenv(api_key_env)
         self.request_timeout = float(gateway_config.get("request_timeout", 600))
-        self.registry = ModelRegistry(self.config.get("models", {}), self.request_timeout)
+        self.registry = ModelRegistry(
+            self.config.get("models", {}), self.request_timeout
+        )
         self.models = {name: self.registry.get(name) for name in self.registry.names()}
         self.active_model: str | None = None
         self.last_used: dict[str, float] = {}
         self._processes: dict[str, subprocess.Popen[Any]] = {}
         self.requests = 0
+        self._switch = asyncio.Lock()
+        self._runtime = {}
+        self.states = {
+            name: {"engine": m.engine, "state": "unknown"}
+            for name, m in self.models.items()
+        }
         # Request queue limit – configurable via gateway.max_concurrent_requests
-        max_concurrent = int(self.config.get("gateway", {}).get("max_concurrent_requests", 10))
+        max_concurrent = int(
+            self.config.get("gateway", {}).get("max_concurrent_requests", 10)
+        )
         self._request_semaphore = asyncio.BoundedSemaphore(max_concurrent)
         self.started_at = time.monotonic()
         self._request_lock = asyncio.Lock()
@@ -43,17 +60,25 @@ class ModelManager:
         gateway_config = self.config.get("gateway", {})
         if gateway_config.get("require_api_key") and not gateway_config.get("api_key"):
             env_name = gateway_config.get("api_key_env", "AI_GATEWAY_API_KEY")
-            raise RuntimeError(f"Required gateway API key is missing. Set the {env_name} environment variable.")
+            raise RuntimeError(
+                f"Required gateway API key is missing. Set the {env_name} environment variable."
+            )
         classifier_name = gateway_config.get("classifier_model")
         if classifier_name:
             self.registry.get(classifier_name)
         routes = self.config.get("routes", {})
         labels = gateway_config.get("classifier_labels")
         if labels is not None:
-            if not isinstance(labels, list) or not all(isinstance(label, str) and label for label in labels):
-                raise RuntimeError("gateway.classifier_labels must be a list of non-empty strings.")
+            if not isinstance(labels, list) or not all(
+                isinstance(label, str) and label for label in labels
+            ):
+                raise RuntimeError(
+                    "gateway.classifier_labels must be a list of non-empty strings."
+                )
             if set(labels) != set(routes):
-                raise RuntimeError("gateway.classifier_labels must match configured route names.")
+                raise RuntimeError(
+                    "gateway.classifier_labels must match configured route names."
+                )
         for route_name, route in routes.items():
             if not isinstance(route, dict) or not route.get("model"):
                 raise RuntimeError(f"Route '{route_name}' must declare a model.")
@@ -64,18 +89,24 @@ class ModelManager:
         if refiner.get("enabled", False):
             refiner_model = refiner.get("model")
             if not isinstance(refiner_model, str) or not refiner_model:
-                raise RuntimeError("prompt_refiner.model must be configured when refinement is enabled.")
+                raise RuntimeError(
+                    "prompt_refiner.model must be configured when refinement is enabled."
+                )
             if isinstance(routes.get(refiner_model), dict):
                 refiner_model = routes[refiner_model].get("model")
             self.registry.get(refiner_model)
             prompt_file = refiner.get("system_prompt_file")
             if not isinstance(prompt_file, str) or not prompt_file:
-                raise RuntimeError("prompt_refiner.system_prompt_file must be configured when refinement is enabled.")
+                raise RuntimeError(
+                    "prompt_refiner.system_prompt_file must be configured when refinement is enabled."
+                )
             prompt_path = Path(prompt_file).expanduser()
             if not prompt_path.is_absolute():
                 prompt_path = Path(__file__).parents[1] / prompt_path
             if not prompt_path.is_file():
-                raise RuntimeError(f"Configured prompt refiner system prompt does not exist: {prompt_path}")
+                raise RuntimeError(
+                    f"Configured prompt refiner system prompt does not exist: {prompt_path}"
+                )
 
     async def acquire_request(self) -> None:
         """Acquire the global request lock and record a new request.
@@ -91,7 +122,7 @@ class ModelManager:
         self.requests += 1
 
     def release_request(self, model_name: str | None = None) -> None:
-        if model_name:
+        if model_name in self.last_used:
             self.last_used[model_name] = time.monotonic()
         if self._request_lock.locked():
             self._request_lock.release()
@@ -103,66 +134,147 @@ class ModelManager:
     async def is_running(self, model_name: str) -> bool:
         model = self.registry.get(model_name)
         try:
-            async with httpx.AsyncClient(timeout=2) as client:
-                response = await client.get(model.endpoint + model.health_path)
-            return response.is_success
-        except httpx.HTTPError:
-            return False
+            async with httpx.AsyncClient(timeout=2, headers=model.headers()) as client:
+                state, progress = await probe(model, client)
+        except (httpx.HTTPError, KeyError, ValueError, AttributeError, TypeError):
+            state, progress = "unavailable", None
+        self.states[model_name].update(state=state, percent=progress)
+        return state == "ready"
 
     async def ensure_ready(self, model_name: str) -> None:
-        model = self.registry.get(model_name)
-        if await self.is_running(model_name):
+        async with self._switch:
+            model = self.registry.get(model_name)
+            for name in list(self._processes):
+                if self._processes[name].poll() is not None:
+                    await self.unload_model(name)
+                elif (
+                    name != model_name and self.models[name].endpoint == model.endpoint
+                ):
+                    if self.models[name].persistent:
+                        raise RuntimeError("Endpoint reserved by persistent model")
+                    await self.unload_model(name)
+            if not await self.is_running(model_name):
+                await self._start(model)
             self.active_model = model_name
             self.last_used[model_name] = time.monotonic()
-            self.requests += 1
-            return
-        if not model.start_command:
-            raise RuntimeError(f"Model '{model_name}' is unavailable at {model.endpoint}. Start its server or configure start_command.")
-        for loaded_name in list(self._processes):
-            if loaded_name != model_name and not self.registry.get(loaded_name).persistent:
-                await self.unload_model(loaded_name)
-        await self.unload_model(model_name)
-        popen_options: dict[str, Any] = {"shell": True}
-        if os.name == "nt":
-            popen_options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
-        else:
-            popen_options["start_new_session"] = True
 
-        logger.warning("Launching:\n%s", model.start_command)
-        self._processes[model_name] = subprocess.Popen(model.start_command, **popen_options)
-        process = self._processes[model_name]
-        deadline = time.monotonic() + model.startup_timeout
-        while time.monotonic() < deadline:
-            await asyncio.sleep(1)
-            if process.poll() is not None:
-                self._processes.pop(model_name, None)
-                raise RuntimeError(f"Model '{model_name}' exited during startup with code {process.returncode}.")
-            if await self.is_running(model_name):
-                self.active_model = model_name
-                self.last_used[model_name] = time.monotonic()
-                self.requests += 1
-                return
-        await self.unload_model(model_name)
-        raise RuntimeError(f"Model '{model_name}' did not become ready within {model.startup_timeout:g} seconds.")
+    @staticmethod
+    def _listening(model):
+        url = urlsplit(model.endpoint)
+        try:
+            with socket.create_connection((url.hostname, url.port or 80), timeout=0.3):
+                return True
+        except OSError:
+            return False
+
+    async def _start(self, model):
+        name = model.name
+        info = self.states[name]
+        if not model.start_command and not (model.engine == "basalt" and model.basalt):
+            raise RuntimeError(f"External model {name} is {info['state']}")
+        await self.unload_model(name)
+        started = time.monotonic()
+        try:
+            self._runtime[name] = tempfile.TemporaryDirectory(prefix="orchestra-")
+            try:
+                command, options = launch(model, Path(self._runtime[name].name))
+            except (OSError, TypeError, AttributeError, KeyError, ValueError) as exc:
+                raise RuntimeError(
+                    f"Invalid {model.engine} settings or missing model/config file for {name}"
+                ) from exc
+            if model.engine == "basalt" and await asyncio.to_thread(
+                self._listening, model
+            ):
+                raise RuntimeError(f"Basalt port occupied for {name}")
+            for other in list(self._processes):
+                if (
+                    self.models[other].persistent
+                    and self.models[other].engine == "basalt"
+                ):
+                    raise RuntimeError(
+                        f"Persistent Basalt model {other} reserves the GPU"
+                    )
+                if not self.models[other].persistent:
+                    await self.unload_model(other)
+            if os.name == "nt":
+                options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+            else:
+                options["start_new_session"] = True
+            logger.info("Starting %s (%s)", name, model.engine)
+            info.update(state="starting", percent=None)
+            try:
+                process = self._processes[name] = subprocess.Popen(command, **options)
+            except (OSError, ValueError, TypeError) as exc:
+                raise RuntimeError(
+                    f"Cannot launch {name}. Check executable, working directory and environment."
+                ) from exc
+
+            async def wait_for_model():
+                while True:
+                    if process.poll() is not None:
+                        raise RuntimeError(
+                            f"{name} exited with code {process.returncode}. Check engine stderr."
+                        )
+                    if await self.is_running(name) and process.poll() is None:
+                        info["startup_seconds"] = round(time.monotonic() - started, 2)
+                        logger.info("%s ready", name)
+                        return
+                    if info["state"] in ("failed", "alias mismatch", "wrong server"):
+                        raise RuntimeError(
+                            f"{name} initialization error ({info['state']})"
+                        )
+                    await asyncio.sleep(1)
+
+            await asyncio.wait_for(wait_for_model(), model.startup_timeout)
+        except BaseException as exc:
+            info["last_failure"] = (
+                str(exc)
+                if isinstance(exc, RuntimeError)
+                else type(exc).__name__ + " during " + info["state"]
+            )
+            await self.unload_model(name)
+            if isinstance(exc, asyncio.TimeoutError):
+                raise RuntimeError(
+                    f"{name} startup timed out after {model.startup_timeout}s"
+                ) from exc
+            raise
 
     async def shutdown(self) -> None:
         """Stop every process owned by this gateway during graceful shutdown."""
-        await self.acquire_request()
-        try:
-            for model_name in list(self._processes):
-                await self.unload_model(model_name)
-        finally:
-            self.release_request()
+        async with self._request_lock:
+            failures = []
+            for name in list(self._processes):
+                try:
+                    await self.unload_model(name)
+                except (RuntimeError, OSError, subprocess.TimeoutExpired):
+                    logger.exception("Shutdown failed for %s", name)
+                    failures.append(name)
+            if failures:
+                raise RuntimeError(f"Could not stop models {failures}")
 
     async def unload_if_idle(self) -> None:
         if self._request_lock.locked():
             return
         async with self._request_lock:
-            timeout = float(self.config.get("gateway", {}).get("idle_timeout_seconds", 600))
+            timeout = float(
+                self.config.get("gateway", {}).get("idle_timeout_seconds", 600)
+            )
             now = time.monotonic()
             for model_name, last_used in list(self.last_used.items()):
-                if not self.registry.get(model_name).persistent and now - last_used > timeout:
-                    await self.unload_model(model_name)
+                model = self.registry.get(model_name)
+                limit = model.idle_timeout_seconds
+                if not model.persistent and now - last_used > (
+                    timeout if limit is None else limit
+                ):
+                    if model_name in self._processes:
+                        try:
+                            await self.unload_model(model_name)
+                        except (RuntimeError, OSError, subprocess.TimeoutExpired):
+                            logger.exception("Idle cleanup failed for %s", model_name)
+                    else:
+                        self.last_used.pop(model_name, None)
+                        if self.active_model == model_name:
+                            self.active_model = None
 
     async def release_models_for_image_generation(self) -> None:
         """Release every gateway-owned model once all active requests have drained.
@@ -179,42 +291,100 @@ class ModelManager:
         cannot be safely released here.
         """
         if not self._request_lock.locked():
-            raise RuntimeError("Image generation must acquire the request lock before releasing models.")
+            raise RuntimeError(
+                "Image generation must acquire the request lock before releasing models."
+            )
         for model_name in list(self._processes):
             await self.unload_model(model_name)
 
     async def unload_model(self, model_name: str) -> bool:
         """Stop a gateway-owned process group, releasing the model's VRAM."""
-        process = self._processes.pop(model_name, None)
-        self.last_used.pop(model_name, None)
-        if self.active_model == model_name:
-            self.active_model = None
-        if process is None or process.poll() is not None:
-            return False
-        if os.name == "nt":
-            # Windows: use taskkill to terminate the process group
-            await asyncio.to_thread(subprocess.run, ["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True, check=False)
-        else:
-            os.killpg(process.pid, signal.SIGTERM)
+        process = self._processes.get(model_name)
+        if process:
+            logger.info("Stopping %s process group %s", model_name, process.pid)
+            stop = asyncio.create_task(
+                asyncio.to_thread(self._stop, process, self.models[model_name])
+            )
             try:
-                await asyncio.to_thread(process.wait, 10)
-            except subprocess.TimeoutExpired:
-                os.killpg(process.pid, signal.SIGKILL)
-        # Ensure the process group is fully reaped
-        try:
-            await asyncio.to_thread(process.wait, 5)
-        except Exception:
-            pass
-        return True
+                await asyncio.shield(stop)
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                raise RuntimeError(f"Could not stop {model_name}") from exc
+            except asyncio.CancelledError:
+                await stop
+                raise
+            finally:
+                if not stop.cancelled() and stop.exception() is None:
+                    self._forget(model_name)
+        else:
+            self._forget(model_name)
+        return process is not None
+
+    def _forget(self, name):
+        self._processes.pop(name, None)
+        runtime = self._runtime.pop(name, None)
+        if runtime:
+            runtime.cleanup()
+        self.last_used.pop(name, None)
+        if self.active_model == name:
+            self.active_model = None
+        self.states[name].update(state="unloaded", percent=None)
+
+    @classmethod
+    def _stop(cls, process, model):
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/PID", str(process.pid), "/T", "/F"], capture_output=True
+            )
+        else:
+            for sig, seconds in ((signal.SIGTERM, 10), (signal.SIGKILL, 5)):
+                try:
+                    os.killpg(process.pid, sig)
+                    until = time.monotonic() + seconds
+                    while time.monotonic() < until:
+                        process.poll()
+                        os.killpg(process.pid, 0)
+                        time.sleep(0.1)
+                except ProcessLookupError:
+                    break
+            else:
+                raise RuntimeError(f"Process group still present for {model.name}")
+        process.wait(timeout=5)
+        if model.engine == "basalt":
+            for _ in range(50):
+                if not cls._listening(model):
+                    break
+                time.sleep(0.1)
+            else:
+                raise RuntimeError("Basalt port still occupied")
 
     def health(self) -> dict[str, Any]:
+        for name, process in self._processes.items():
+            if process.poll() is not None:
+                self.states[name].update(state="exited", percent=None)
         return {
+            "models": {
+                name: {
+                    **state,
+                    "managed": name in self._processes,
+                    "pid": self._processes[name].pid
+                    if name in self._processes
+                    else None,
+                    "idle_seconds": round(time.monotonic() - self.last_used[name], 1)
+                    if name in self.last_used
+                    else None,
+                }
+                for name, state in self.states.items()
+            },
             "active_model": self.active_model,
-            "managed_models": [name for name, process in self._processes.items() if process.poll() is None],
+            "managed_models": [
+                name
+                for name, process in self._processes.items()
+                if process.poll() is None
+            ],
             "request_in_progress": self._request_lock.locked(),
             "requests": self.requests,
             "uptime_seconds": round(time.monotonic() - self.started_at, 1),
         }
 
 
-model_manager = ModelManager()
+model_manager = ModelManager(os.getenv("ORCHESTRA_CONFIG"))

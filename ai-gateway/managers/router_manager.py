@@ -12,6 +12,7 @@ class RouterManager:
         self.registry = registry
         self.classifier_model = classifier_model
         self.classifier = LLMClassifier(routes, classifier_model, classifier_timeout)
+        self.classifier.client.registry = registry
 
     def resolve_model(self, model_name: str) -> str:
         route = self.routes.get(model_name)

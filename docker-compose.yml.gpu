@@ -2,7 +2,7 @@ services:
   ai-gateway:
     build:
       context: .
-      dockerfile: Dockerfile
+      dockerfile: Dockerfile.gpu
 
     container_name: ai-gateway
 

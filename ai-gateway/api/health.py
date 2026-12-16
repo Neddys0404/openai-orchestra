@@ -1,4 +1,4 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from managers.model_manager import model_manager
 
 router = APIRouter()
@@ -27,9 +27,9 @@ async def readiness_check():
         try:
             running = await model_manager.is_running(classifier_name)
         except Exception as exc:  # pragma: no cover - defensive
-            return HTTPException(status_code=503, detail=f"Classifier health check failed: {exc}")
+            raise HTTPException(status_code=503, detail=f"Classifier health check failed: {exc}")
         if not running:
-            return HTTPException(status_code=503, detail="Classifier model is not running")
+            raise HTTPException(status_code=503, detail="Classifier model is not running")
 
     # Check image backend readiness
     try:
@@ -38,6 +38,6 @@ async def readiness_check():
         image_generator = ImageGenerator(model_manager.config.get("image_generation", {}))
         image_generator.validate_configuration()
     except Exception as exc:  # pragma: no cover - defensive
-        return HTTPException(status_code=503, detail=f"Image backend not ready: {exc}")
+        raise HTTPException(status_code=503, detail=f"Image backend not ready: {exc}")
 
     return {"status": "ready"}

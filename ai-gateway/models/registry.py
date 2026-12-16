@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+import os
+from dataclasses import dataclass, field
 from typing import Any
 
 
@@ -10,9 +11,50 @@ class ModelDefinition:
     endpoint: str
     timeout: float = 600.0
     health_path: str = "/models"
-    start_command: str | None = None
+    start_command: str | list[str] | None = field(default=None, repr=False)
     startup_timeout: float = 300.0
     persistent: bool = False
+    engine: str = "remote"
+    upstream_model: str = ""
+    basalt: dict = field(default_factory=dict, repr=False)
+    defaults: dict = field(default_factory=dict)
+    idle_timeout_seconds: float | None = None
+    api_key_env: str | None = None
+
+    def headers(self):
+        if not self.api_key_env:
+            return {}
+        key = os.getenv(self.api_key_env)
+        if not key:
+            raise RuntimeError(f"Missing upstream credential for {self.name}")
+        return {"Authorization": f"Bearer {key}"}
+
+    def prepare(self, payload):
+        body = {**self.defaults, **payload, "model": self.upstream_model or self.name}
+        if self.engine == "basalt" and body.get("n") not in (None, 1):
+            raise ValueError("Basalt supports only n=1")
+        return body
+
+    def __post_init__(self):
+        if self.engine not in ("remote", "llama.cpp", "basalt") or (
+            self.engine == "remote" and self.start_command
+        ):
+            raise ValueError(f"Invalid engine or startup command for {self.name}")
+        if not isinstance(self.defaults, dict) or set(self.defaults).intersection(
+            {"model", "stream", "messages", "prompt"}
+        ):
+            raise ValueError(f"Invalid defaults for {self.name}")
+        if not isinstance(self.basalt, dict) or (
+            self.basalt and self.engine != "basalt"
+        ):
+            raise ValueError("basalt settings require engine basalt")
+        if self.idle_timeout_seconds is not None and (
+            not isinstance(self.idle_timeout_seconds, (int, float))
+            or self.idle_timeout_seconds < 0
+        ):
+            raise ValueError("Invalid idle timeout")
+        if self.timeout <= 0 or self.startup_timeout <= 0:
+            raise ValueError("Model timeouts must be positive")
 
 
 class ModelRegistry:
@@ -20,6 +62,14 @@ class ModelRegistry:
         self._models = {
             name: ModelDefinition(
                 name=name,
+                engine=spec.get(
+                    "engine", "llama.cpp" if spec.get("start_command") else "remote"
+                ),
+                upstream_model=spec.get("upstream_model", name),
+                basalt=spec.get("basalt", {}),
+                defaults=spec.get("defaults", {}),
+                idle_timeout_seconds=spec.get("idle_timeout_seconds"),
+                api_key_env=spec.get("api_key_env"),
                 endpoint=spec["endpoint"].rstrip("/"),
                 timeout=float(spec.get("timeout", default_timeout)),
                 health_path=spec.get("health_path", "/models"),

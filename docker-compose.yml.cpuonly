@@ -2,7 +2,7 @@ services:
   ai-gateway:
     build:
       context: .
-      dockerfile: Dockerfile
+      dockerfile: DockerFile.cpuonly
 
     container_name: ai-gateway
 

@@ -4,6 +4,7 @@ import json
 from typing import Any
 
 import httpx
+from llm.client import UpstreamClient
 
 
 class LLMClassifier:
@@ -11,6 +12,7 @@ class LLMClassifier:
 
     def __init__(self, routes: dict[str, Any], model_name: str, timeout: float = 20):
         self.routes = routes
+        self.client = UpstreamClient()
         self.model_name = model_name
         self.timeout = timeout
 
@@ -254,10 +256,8 @@ class LLMClassifier:
             "stream": False,
         }
         try:
-            async with httpx.AsyncClient(timeout=self.timeout) as client:
-                response = await client.post(f"{endpoint}/chat/completions", json=payload)
-                response.raise_for_status()
-            route = response.json()["choices"][0]["message"]["content"].strip().strip("`\"'").lower()
+            response = await self.client.completion(endpoint,payload,self.timeout)
+            route = response["choices"][0]["message"]["content"].strip().strip("`\"'").lower()
             if route in self.routes:
                 return route
         except (httpx.HTTPError, KeyError, IndexError, TypeError, ValueError):

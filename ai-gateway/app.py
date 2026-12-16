@@ -15,7 +15,7 @@ from managers.model_manager import model_manager
 
 async def _idle_monitor() -> None:
     while True:
-        await asyncio.sleep(60)
+        await asyncio.sleep(5)
         await model_manager.unload_if_idle()
 
 

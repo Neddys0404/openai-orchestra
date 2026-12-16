@@ -1,5 +1,7 @@
 # Local AI Gateway
 
+See the [Basalt and Qwen4 deployment guide](BASALT.md) for optional native inference, routing, Docker, hardware testing and rollback. Existing llama.cpp and remote configurations work unchanged.
+
 A high-performance, OpenAI-compatible gateway designed for intelligent routing across multiple local and remote LLM servers. The gateway optimizes VRAM usage by automatically managing model lifecycles—loading required models on demand and unloading idle ones to ensure maximum available GPU memory for your active tasks.
 
 > This project was generated with multiple locally hosted llm models and agents.

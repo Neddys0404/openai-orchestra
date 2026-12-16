@@ -14,15 +14,18 @@ from pydantic import BaseModel, Field, field_validator, ConfigDict
 
 
 class TextContentPart(BaseModel):
+    model_config = ConfigDict(extra="allow")
     type: Literal["text"]
     text: str
 
 
 class ImageUrl(BaseModel):
+    model_config = ConfigDict(extra="allow")
     url: str
 
 
 class ImageContentPart(BaseModel):
+    model_config = ConfigDict(extra="allow")
     type: Literal["image_url"]
     image_url: ImageUrl
 
@@ -38,7 +41,7 @@ class Message(BaseModel):
     model_config = ConfigDict(extra="allow")
     role: str = Field(..., description="The role of the message sender.")
     content: MessageContent = Field(
-        ...,
+        None,
         description="Message content as plain text or OpenAI content parts.",
     )
 
@@ -72,6 +75,7 @@ class ChatCompletionRequest(BaseModel):
 
 
 class CompletionRequest(BaseModel):
+    model_config = ConfigDict(extra="allow")
     model: str = Field(..., description="Explicit model name.")
     prompt: str = Field(..., min_length=1)
     temperature: float | None = None

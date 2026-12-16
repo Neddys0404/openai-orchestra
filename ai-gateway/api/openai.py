@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import aclosing
+import anyio
 import json
 import logging
 import time
@@ -24,7 +26,7 @@ from managers.router_manager import RouterManager
 from managers.session_manager import SessionManager
 
 router = APIRouter()
-client = UpstreamClient()
+client = UpstreamClient(model_manager.registry)
 logger = logging.getLogger(__name__)
 gateway_config = model_manager.config.get("gateway", {})
 router_manager = RouterManager(
@@ -33,12 +35,16 @@ router_manager = RouterManager(
     gateway_config.get("classifier_model", "chat"),
     gateway_config.get("classifier_timeout", 20),
 )
-prompt_refiner = ImagePromptRefiner(model_manager.config.get("prompt_refiner", {}), client)
+prompt_refiner = ImagePromptRefiner(
+    model_manager.config.get("prompt_refiner", {}), client
+)
 tool_router = ToolRouter(model_manager.config.get("tools", {}))
 session_directory = Path(gateway_config.get("session_directory", "sessions"))
 if not session_directory.is_absolute():
     session_directory = Path(__file__).parents[1] / session_directory
-session_manager = SessionManager(str(session_directory), gateway_config.get("max_recent_messages", 20))
+session_manager = SessionManager(
+    str(session_directory), gateway_config.get("max_recent_messages", 20)
+)
 
 
 def _authorize(request: Request) -> None:
@@ -55,7 +61,9 @@ def _prompt_from_message(message: dict[str, Any]) -> str:
         return "\n".join(
             item["text"]
             for item in content
-            if isinstance(item, dict) and item.get("type") == "text" and isinstance(item.get("text"), str)
+            if isinstance(item, dict)
+            and item.get("type") == "text"
+            and isinstance(item.get("text"), str)
         )
     return ""
 
@@ -92,28 +100,54 @@ async def _stream_response(
     buffer = b""
     parts: list[str] = []
     completed = False
-    try:
-        async for chunk in client.stream(endpoint, body, timeout):
-            buffer, content, done = _stream_content(chunk, buffer)
-            parts.extend(content)
-            completed = completed or done
+    async with aclosing(client.stream(endpoint, body, timeout)) as upstream:
+        async for chunk in upstream:
+            if session_id:
+                buffer, content, done = _stream_content(chunk, buffer)
+                parts.extend(content)
+                completed = completed or done
             yield chunk
-    finally:
+    if session_id and completed:
+        await session_manager.save(
+            session_id,
+            original_messages + [{"role": "assistant", "content": "".join(parts)}],
+        )
+
+
+async def _admit():
+    await model_manager._request_semaphore.acquire()
+    try:
+        await model_manager.acquire_request()
+    except BaseException:
+        model_manager._request_semaphore.release()
+        raise
+
+
+def _release(name):
+    model_manager.release_request(name)
+    model_manager._request_semaphore.release()
+
+
+class ManagedStream(StreamingResponse):
+    """Own admission even if sending the first response header fails."""
+
+    def __init__(self, iterator, name, route):
+        super().__init__(
+            iterator,
+            media_type="text/event-stream",
+            headers={"X-Model-Route": route, "Cache-Control": "no-cache"},
+        )
+        self.name = name
+
+    async def __call__(self, scope, receive, send):
         try:
-            if session_id and completed:
-                await session_manager.save(session_id, original_messages + [{"role": "assistant", "content": "".join(parts)}])
+            await super().__call__(scope, receive, send)
         finally:
-            model_manager.release_request(model_name)
-
-
-async def _stream_text_completion_response(
-    endpoint: str, body: dict[str, Any], timeout: float, model_name: str
-):
-    try:
-        async for chunk in client.stream_text_completion(endpoint, body, timeout):
-            yield chunk
-    finally:
-        model_manager.release_request(model_name)
+            try:
+                with anyio.CancelScope(shield=True):
+                    await self.body_iterator.aclose()
+            finally:
+                _release(self.name)
 
 
 def _sse(data: dict[str, Any]) -> str:
@@ -137,7 +171,9 @@ def _image_stream_chunk(
     )
 
 
-def make_chat_completion_response(image: ImageResult, model_name: str) -> dict[str, Any]:
+def make_chat_completion_response(
+    image: ImageResult, model_name: str
+) -> dict[str, Any]:
     """Serialize an ImageResult as a non-streaming Chat Completions response."""
     return {
         "id": f"chatcmpl-{uuid.uuid4().hex}",
@@ -182,7 +218,6 @@ async def _stream_image_chat_response(
         )
 
         async for event in stream_generate_image(prompt, size, base_url):
-
             if event["type"] == "thinking":
                 yield _image_stream_chunk(
                     completion_id,
@@ -215,25 +250,30 @@ async def _stream_image_chat_response(
 
     except HTTPException as error:
         logger.exception("Streaming image generation failed")
-        yield _sse({
-            "error": {
-                "message": str(error.detail),
-                "type": "server_error",
-                "code": "image_generation_failed",
+        yield _sse(
+            {
+                "error": {
+                    "message": str(error.detail),
+                    "type": "server_error",
+                    "code": "image_generation_failed",
+                }
             }
-        })
+        )
         yield "data: [DONE]\n\n"
 
     except Exception as error:
         logger.exception("Streaming image generation failed")
-        yield _sse({
-            "error": {
-                "message": str(error),
-                "type": "server_error",
-                "code": "image_generation_failed",
+        yield _sse(
+            {
+                "error": {
+                    "message": str(error),
+                    "type": "server_error",
+                    "code": "image_generation_failed",
+                }
             }
-        })
+        )
         yield "data: [DONE]\n\n"
+
 
 @router.post("/chat/completions")
 async def chat_completions(request: Request):
@@ -246,10 +286,8 @@ async def chat_completions(request: Request):
         raise HTTPException(status_code=400, detail=str(error)) from error
 
     # Acquire request queue semaphore before processing
-    await model_manager._request_semaphore.acquire()
-    await model_manager.acquire_request()
+    await _admit()
     streaming = False
-    stream_owns_request_slot = False
     model_name: str | None = None
     try:
         session_id = request.headers.get("x-session-id")
@@ -259,9 +297,13 @@ async def chat_completions(request: Request):
             body.messages = [Message(**m) for m in context_msgs]
         routing_messages = [msg.model_dump() for msg in body.messages]
         if not body.model or body.model in {"auto", "gateway"}:
-            logger.warning("\n\nSelected Model are auto, proceed to classifier model\n\n")
+            logger.warning(
+                "\n\nSelected Model are auto, proceed to classifier model\n\n"
+            )
             await model_manager.get_endpoint(router_manager.classifier_model)
-        model_name, route = await router_manager.choose_model(body.model, routing_messages)
+        model_name, route = await router_manager.choose_model(
+            body.model, routing_messages
+        )
         logger.warning(f"\n\nClassified Model are {model_name} and route: {route}.\n\n")
         if route == "image_gen":
             logger.warning("Intent classified: image_gen")
@@ -271,21 +313,35 @@ async def chat_completions(request: Request):
             else:
                 logger.warning(f"Received n = {body.n}")
             if body.n != 1:
-                raise HTTPException(status_code=400, detail="Classified image generation supports only n=1.")
+                raise HTTPException(
+                    status_code=400,
+                    detail="Classified image generation supports only n=1.",
+                )
             refiner_config = model_manager.config.get("prompt_refiner", {})
             original_prompt = next(
-                (_prompt_from_message(message) for message in reversed(routing_messages) if message.get("role") == "user"),
+                (
+                    _prompt_from_message(message)
+                    for message in reversed(routing_messages)
+                    if message.get("role") == "user"
+                ),
                 "",
             )
             if not original_prompt.strip():
-                raise HTTPException(status_code=400, detail="Image generation requires a text prompt.")
+                raise HTTPException(
+                    status_code=400, detail="Image generation requires a text prompt."
+                )
             refined_prompt = original_prompt
             refinement_started = time.monotonic()
             try:
                 if not refiner_config.get("enabled", True):
                     raise RuntimeError("Image prompt refinement is disabled.")
-                refiner_model = router_manager.resolve_model(str(refiner_config.get("model", "chat")))
-                logger.info("Launching chat model for image prompt refinement: %s", refiner_model)
+                refiner_model = router_manager.resolve_model(
+                    str(refiner_config.get("model", "chat"))
+                )
+                logger.info(
+                    "Launching chat model for image prompt refinement: %s",
+                    refiner_model,
+                )
                 refiner_endpoint = await model_manager.get_endpoint(refiner_model)
                 logger.info("Prompt refiner endpoint resolved: %s", refiner_endpoint)
                 refined_prompt = await prompt_refiner.refine(
@@ -294,7 +350,10 @@ async def chat_completions(request: Request):
                     model_manager.registry.get(refiner_model).timeout,
                     refiner_model,
                 )
-                logger.warning("Prompt refinement complete in %.3fs.", time.monotonic() - refinement_started)
+                logger.warning(
+                    "Prompt refinement complete in %.3fs.",
+                    time.monotonic() - refinement_started,
+                )
             except (RuntimeError, ValueError, httpx.HTTPError) as error:
                 elapsed = time.monotonic() - refinement_started
 
@@ -317,27 +376,18 @@ async def chat_completions(request: Request):
             logger.warning("Sending prompt to image backend.")
 
             if body.stream:
-                streaming = True
-                stream_owns_request_slot = True
-
-                async def image_stream() -> AsyncIterator[str]:
-                    try:
-                        async for event in _stream_image_chat_response(
-                            refined_prompt,
-                            image_size,
-                            str(request.base_url),
-                            model_name or "image_gen",
-                        ):
-                            yield event
-                    finally:
-                        model_manager.release_request(model_name)
-                        model_manager._request_semaphore.release()
-
-                return StreamingResponse(
-                    image_stream(),
-                    media_type="text/event-stream",
-                    headers={"X-Model-Route": route, "Cache-Control": "no-cache"},
+                response = ManagedStream(
+                    _stream_image_chat_response(
+                        refined_prompt,
+                        image_size,
+                        str(request.base_url),
+                        model_name or "image_gen",
+                    ),
+                    model_name,
+                    route,
                 )
+                streaming = True
+                return response
 
             image = await generate_image(
                 refined_prompt,
@@ -363,42 +413,52 @@ async def chat_completions(request: Request):
         )
 
         if body.stream:
+            model_manager.registry.get(model_name).prepare(payload)
+            response = ManagedStream(
+                _stream_response(
+                    endpoint,
+                    payload,
+                    timeout,
+                    session_id,
+                    original_messages,
+                    model_name,
+                ),
+                model_name,
+                route,
+            )
             streaming = True
-            return StreamingResponse(
-			    _stream_response(
-        			endpoint,
-        			payload,
-        			timeout,
-        			session_id,
-        			original_messages,
-        			model_name,
-    			),
-    			media_type="text/event-stream",
-    			headers={"X-Model-Route": route, "Cache-Control": "no-cache"},
-			)
+            return response
         # Non‑streaming path
         response = await client.completion(
-        	endpoint,
-    		payload,
-    		timeout,
-		)
+            endpoint,
+            payload,
+            timeout,
+        )
         if session_id:
-            assistant_messages = [choice.get("message") for choice in response.get("choices", []) if choice.get("message")]
-            await session_manager.save(session_id, original_messages + assistant_messages)
+            assistant_messages = [
+                choice.get("message")
+                for choice in response.get("choices", [])
+                if choice.get("message")
+            ]
+            await session_manager.save(
+                session_id, original_messages + assistant_messages
+            )
         return response
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     except RuntimeError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
     except httpx.HTTPStatusError as error:
-        raise HTTPException(status_code=error.response.status_code, detail=error.response.text) from error
+        raise HTTPException(
+            status_code=error.response.status_code, detail=error.response.text
+        ) from error
     except httpx.HTTPError as error:
-        raise HTTPException(status_code=502, detail=f"Upstream request failed: {error}") from error
+        raise HTTPException(
+            status_code=502, detail=f"Upstream request failed: {error}"
+        ) from error
     finally:
         if not streaming:
-            model_manager.release_request(model_name)
-        if not stream_owns_request_slot:
-            model_manager._request_semaphore.release()
+            _release(model_name)
 
 
 @router.post("/completions")
@@ -416,8 +476,7 @@ async def completions(request: Request):
     except Exception as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
 
-    await model_manager._request_semaphore.acquire()
-    await model_manager.acquire_request()
+    await _admit()
     streaming = False
     try:
         endpoint = await model_manager.get_endpoint(model_name)
@@ -436,25 +495,30 @@ async def completions(request: Request):
         )
 
         if body.stream:
-            streaming = True
-            return StreamingResponse(
-                _stream_text_completion_response(endpoint, payload, timeout, model_name),
-                media_type="text/event-stream",
-                headers={"X-Model-Route": "explicit", "Cache-Control": "no-cache"},
+            model_manager.registry.get(model_name).prepare(payload)
+            response = ManagedStream(
+                client.stream_text_completion(endpoint, payload, timeout),
+                model_name,
+                "explicit",
             )
+            streaming = True
+            return response
         return await client.text_completion(endpoint, payload, timeout)
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     except RuntimeError as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
     except httpx.HTTPStatusError as error:
-        raise HTTPException(status_code=error.response.status_code, detail=error.response.text) from error
+        raise HTTPException(
+            status_code=error.response.status_code, detail=error.response.text
+        ) from error
     except httpx.HTTPError as error:
-        raise HTTPException(status_code=502, detail=f"Upstream request failed: {error}") from error
+        raise HTTPException(
+            status_code=502, detail=f"Upstream request failed: {error}"
+        ) from error
     finally:
         if not streaming:
-            model_manager.release_request(model_name)
-        model_manager._request_semaphore.release()
+            _release(model_name)
 
 
 @router.get("/models")
@@ -473,8 +537,14 @@ async def list_models(request: Request):
         image_ids.extend(aliases)
     if image_config.get("enabled"):
         for image_id in image_ids:
-            if isinstance(image_id, str) and image_id and not any(model["id"] == image_id for model in models):
-                models.append({"id": image_id, "object": "model", "owned_by": "ai-gateway-image"})
+            if (
+                isinstance(image_id, str)
+                and image_id
+                and not any(model["id"] == image_id for model in models)
+            ):
+                models.append(
+                    {"id": image_id, "object": "model", "owned_by": "ai-gateway-image"}
+                )
     # add auto also as a model selection for client to choose auto routing mode.
     models.append({"id": "auto", "object": "model", "owned_by": "ai-gateway-image"})
     return {"object": "list", "data": models}

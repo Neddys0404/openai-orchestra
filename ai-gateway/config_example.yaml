@@ -19,6 +19,22 @@ prompt_refiner:
   fallback_to_original_prompt: true
 
 models:
+  # Optional managed Basalt model. Set routes.coder.model to qwen4-basalt to route coding requests here.
+  # qwen4-basalt:
+  #   engine: basalt
+  #   endpoint: http://127.0.0.1:8010/v1
+  #   upstream_model: qwen4
+  #   startup_timeout: 300
+  #   timeout: 600
+  #   idle_timeout_seconds: 600
+  #   persistent: false
+  #   basalt:
+  #     working_directory: /opt/basalt
+  #     executable: /opt/basalt/bin/basalt
+  #     model_path: /models/Qwen4-35B-A3B-Basalt/Qwen4-35B-A3B-NVFP4.basalt
+  #     gpu: 0
+  #     kv: int8
+  #     max_context: 8192
   classifier:
     endpoint: "http://127.0.0.1:9000/v1"
     timeout: 30

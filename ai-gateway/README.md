@@ -1,3 +1,5 @@
+See the [multi-engine deployment guide](../BASALT.md) for Basalt v0.8.0.
+
 **# AI Gateway**
 
 An OpenAI-compatible gateway for one or more llama.cpp-compatible servers. It routes \`model: "auto"\` requests through a configured LLM classifier (with keyword fallback), proxies normal and Server-Sent Event streaming completions, saves optional conversation sessions, exposes health/metrics, and provides opt-in allowlisted Git/Docker tooling.
