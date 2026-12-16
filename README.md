@@ -233,6 +233,10 @@ The optional Linux installation below uses **Basalt v0.8.0**. For native use, se
 
 Use Linux x86-64 with AVX2, Blackwell SM 12.0, R580 or newer and CUDA 13 with cuBLAS. Ubuntu 24.04 meets the archive's glibc 2.38 and GCC 13 runtime minimums. Ubuntu 22.04 needs a container or source build. Leave system RAM for offloaded experts and GPU headroom for KV, context and other workloads. Use an SSD for Qwen4's n-gram table. Check [platforms](https://github.com/jesdga95/basalt/blob/v0.8.0/docs/platforms.md) for other architectures.
 
+**Video input** uses FFmpeg shared libraries in the same environment as Basalt. The Basalt Docker target includes them. Rebuild and recreate older containers with the same Compose overlays. For native Ubuntu 24.04, run `sudo apt install libavformat60 libavcodec60 libavutil58 libswscale7` and restart Basalt. A `video off` warning about missing libraries affects video only. No extra model is needed.
+
+For Qwen4, enable `model_options: {vision: dynamic}` and send a user message containing text and a part like `{"type":"video_url","video_url":{"url":"data:video/mp4;base64,..."}, "max_frames":8}` to `/v1/chat/completions`. Replace the dots with the encoded clip. Check the log for `video on` at startup and `videos=1` after the request. Basalt samples frames and ignores audio.
+
 With [uv](https://docs.astral.sh/uv/getting-started/installation/) on PATH, run as the service account. Choose a fresh installation directory. The locked server environment needs Python 3.12 or later.
 
 ```bash

@@ -19,7 +19,7 @@ class TextContentPart(BaseModel):
     text: str
 
 
-class ImageUrl(BaseModel):
+class MediaUrl(BaseModel):
     model_config = ConfigDict(extra="allow")
     url: str
 
@@ -27,12 +27,18 @@ class ImageUrl(BaseModel):
 class ImageContentPart(BaseModel):
     model_config = ConfigDict(extra="allow")
     type: Literal["image_url"]
-    image_url: ImageUrl
+    image_url: MediaUrl
+
+
+class VideoContentPart(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    type: Literal["video_url"]
+    video_url: MediaUrl
 
 
 MessageContent = (
     str
-    | list[TextContentPart | ImageContentPart]
+    | list[TextContentPart | ImageContentPart | VideoContentPart]
     | None
 )
 

@@ -10,6 +10,7 @@ import httpx
 import yaml
 
 from api import openai
+from api.models import ChatCompletionRequest
 from llm.client import UpstreamClient
 from managers.model_manager import ModelManager
 from managers.router_manager import RouterManager
@@ -246,6 +247,21 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
                 await task
         self.assertIsNotNone(process.poll())
         self.assertFalse(m._runtime or m._processes)
+
+    def test_video_chat_preserves_sampling_options(self):
+        parts = [
+            {"type": "text", "text": "Describe this clip"},
+            {
+                "type": "video_url",
+                "video_url": {"url": "data:video/mp4;base64,AAAA"},
+                "fps": 2,
+                "max_frames": 8,
+            },
+        ]
+        request = ChatCompletionRequest(
+            model="b", messages=[{"role": "user", "content": parts}]
+        )
+        self.assertEqual(request.model_dump()["messages"][0]["content"], parts)
 
     async def test_discovery_and_missing_pack(self):
         from app import app

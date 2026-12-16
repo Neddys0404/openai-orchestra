@@ -109,6 +109,9 @@ EXPOSE 8000
 ENV LD_LIBRARY_PATH="/usr/lib/x86_64-linux-gnu:/usr/local/nvidia/lib:/usr/local/nvidia/lib64:/usr/local/cuda/lib64"
 CMD ["python3", "-m", "uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000"]
 FROM gateway AS basalt
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libavformat60 libavcodec60 libavutil58 libswscale7 \
+    && rm -rf /var/lib/apt/lists/*
 ENV PATH="/opt/basalt/bin:${PATH}"
 COPY --from=ghcr.io/astral-sh/uv:0.13.16 /uv /usr/local/bin/uv
 WORKDIR /opt/basalt
