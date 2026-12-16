@@ -36,6 +36,7 @@
               <i data-icon="download"></i>Downloads <span id="pending" hidden></span>
             </button>
             <button data-tab="logs"><i data-icon="terminal"></i>Logs</button>
+            <button data-tab="preferences"><i data-icon="tune"></i>Settings</button>
           </nav>
           <div class="flex">
             <span id="connected" class="pill">Connecting</span
@@ -116,11 +117,12 @@
                 <h2>Launch settings</h2>
                 <button id="reset" class="text">Restore YAML</button>
               </div>
-              <p id="noSlot" hidden>
-                Configure a managed, nonpersistent local answer model in config.yaml to enable switching.
-              </p>
-              <form id="settings">
+              <div class="flex slotbar">
                 <label class="row">API model ID<select id="slot"></select></label>
+                <button class="text" id="newModel"><i data-icon="plus"></i>Add ID</button>
+              </div>
+              <p id="noSlot" hidden>Select a file and add an ID to serve your first model.</p>
+              <form id="settings">
                 <div class="chosen">
                   <i data-icon="layers"></i>
                   <div>
@@ -155,6 +157,11 @@
                     </select></label
                   >
                 </div>
+                <label class="check row">Keep model loaded<input name="persistent" type="checkbox" /></label>
+                <p id="pinNote" hidden>
+                  Skips idle unloading. Unload a pinned GPU model to switch engines. Image jobs still release
+                  it.
+                </p>
                 <details>
                   <summary>Advanced parameters</summary>
                   <div class="fields">
@@ -202,6 +209,96 @@
             </article>
           </div>
         </section>
+        <section id="preferences" class="columns" hidden>
+          <article class="card">
+            <div class="flex">
+              <h2>Image generation</h2>
+              <span class="pill" id="imageName"></span>
+            </div>
+            <p id="imageInfo"></p>
+            <form id="images">
+              <div class="fields">
+                <label>Sampling method<select name="sampling_method"></select></label>
+                <label>Steps<input name="steps" type="number" min="1" max="500" required /></label>
+                <label
+                  >CFG scale<input name="cfg_scale" type="number" step="any" min="0" max="100" required
+                /></label>
+                <label
+                  >Flow shift<input name="flow_shift" type="number" step="any" min="0.001" max="100" required
+                /></label>
+                <label
+                  >Timeout (s)<input name="timeout_seconds" type="number" min="1" max="86400" required
+                /></label>
+                <label
+                  >CPU threads<input name="threads" type="number" min="1" max="1024" placeholder="Auto"
+                /></label>
+                <label class="wide"
+                  >Allowed sizes · first is the default<input
+                    name="allowed_sizes"
+                    placeholder="1024x1024, 768x1024"
+                    required
+                /></label>
+                <label
+                  >VRAM budget (GiB)<input
+                    name="max_vram_gib"
+                    type="number"
+                    min="0"
+                    max="4096"
+                    step="any"
+                    placeholder="Engine default"
+                /></label>
+                <label
+                  >Auto fit<select name="auto_fit">
+                    <option value="">Engine default</option>
+                    <option value="true">On</option>
+                    <option value="false">Off</option>
+                  </select></label
+                >
+                <label class="check">CPU only<input name="cpu_only" type="checkbox" /></label>
+                <label class="check">Offload to CPU<input name="offload_to_cpu" type="checkbox" /></label>
+                <label class="check">CLIP on CPU<input name="clip_on_cpu" type="checkbox" /></label>
+                <label class="check">VAE on CPU<input name="vae_on_cpu" type="checkbox" /></label>
+              </div>
+              <div class="flex actions">
+                <button type="button" id="resetImage" class="text">Restore YAML</button
+                ><button class="primary">Save image settings</button>
+              </div>
+            </form>
+          </article>
+          <article class="card">
+            <div class="flex">
+              <h2>Gateway API key</h2>
+              <span id="keySource" class="pill"></span>
+            </div>
+            <p>Change the bearer key used by API clients. This leaves your dashboard login unchanged.</p>
+            <form id="rotate">
+              <div class="fields">
+                <label class="wide"
+                  >New API key<input
+                    type="password"
+                    autocomplete="new-password"
+                    id="newKey"
+                    minlength="24"
+                    maxlength="256"
+                    required
+                    placeholder="At least 24 characters"
+                /></label>
+                <label class="wide"
+                  >Confirm API key<input type="password" autocomplete="new-password" id="confirmKey" required
+                /></label>
+              </div>
+              <div class="flex actions">
+                <button type="button" class="text" id="generateKey">Generate key</button
+                ><button type="button" class="text" id="revealKey">Show key</button>
+              </div>
+              <p>
+                Save a copy before applying. The old key will stop working immediately. Update all connected
+                clients.
+              </p>
+              <button class="primary">Change API key</button>
+            </form>
+          </article>
+        </section>
         <article id="downloads" class="card" hidden>
           <div class="flex">
             <h2>Transfer queue</h2>
@@ -226,6 +323,25 @@
         </article>
       </main>
     </div>
+    <dialog id="createDialog">
+      <form id="createForm">
+        <h2>Add model ID</h2>
+        <p id="createFile"></p>
+        <label
+          >Public API model ID<input
+            id="newName"
+            required
+            maxlength="64"
+            pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}"
+            placeholder="e.g. qwen4-code"
+        /></label>
+        <p>The new ID uses the selected file and launch settings. It loads on the first request.</p>
+        <div class="flex actions">
+          <button type="button" id="dismiss">Cancel</button><button class="primary">Create ID</button>
+        </div>
+        <p id="createError" role="alert"></p>
+      </form>
+    </dialog>
     <dialog id="modal">
       <form id="download">
         <div class="flex">

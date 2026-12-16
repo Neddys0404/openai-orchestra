@@ -738,3 +738,74 @@ dialog::backdrop {
     display: none;
   }
 }
+
+.slotbar .row {
+  flex: 1;
+}
+.slotbar .text {
+  white-space: nowrap;
+  gap: 4px;
+}
+#preferences {
+  align-items: start;
+}
+#preferences .wide {
+  grid-column: 1 / -1;
+}
+#preferences p,
+#createForm p {
+  margin: 14px 0 18px;
+}
+#preferences .check {
+  display: flex;
+  justify-content: space-between;
+}
+#preferences .check input,
+#settings .row.check input {
+  flex: none;
+}
+#preferences .actions {
+  margin-top: 22px;
+}
+#rotate .primary {
+  width: 100%;
+}
+#createForm label {
+  display: grid;
+  gap: 8px;
+}
+#pinNote {
+  margin: -5px 0 12px;
+  font-size: 12px;
+}
+#settings:has([name="persistent"]:checked) [name="idle"] {
+  opacity: 0.45;
+}
+@media (max-width: 990px) {
+  nav {
+    gap: 2px;
+  }
+  nav button {
+    padding: 0 7px;
+  }
+}
+@media (max-width: 540px) {
+  nav button i {
+    display: none;
+  }
+  nav button {
+    font-size: 11px;
+    padding: 0 6px;
+    gap: 2px;
+  }
+  #preferences .fields {
+    gap: 12px;
+  }
+  #preferences .check {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+  #preferences .actions {
+    flex-wrap: wrap;
+  }
+}

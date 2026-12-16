@@ -218,3 +218,134 @@ class DashboardTests(unittest.IsolatedAsyncioTestCase):
                     )
                 self.assertFalse(dest.exists())
                 self.assertFalse(list(self.models.glob("*.part")))
+
+    async def test_rotate_client_key_without_leaking_it(self):
+        from fastapi import HTTPException
+        from starlette.requests import Request
+
+        from api.auth import authorize
+        from dashboard.settings import restore_key
+
+        secret = "stage-super-secret-only-for-testing"
+        m = self.manager
+        m.config["gateway"]["api_key"] = "initial"
+        self.assertEqual(
+            (await self.client.put("/api/client-key", content=secret)).status_code, 401
+        )
+        invalid = await self.client.put(
+            "/api/client-key", headers=self.headers, content="short"
+        )
+        self.assertEqual(invalid.status_code, 409)
+        self.assertNotIn("short", invalid.text)
+        response = await self.client.put(
+            "/api/client-key", headers=self.headers, content=secret
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn(secret, response.text)
+        state = await self.client.get("/api/state", headers=self.headers)
+        self.assertTrue(state.json()["key_rotated"])
+        self.assertNotIn(secret, state.text)
+        path = self.control.state_dir / "credential.json"
+        self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(secret, path.read_text())
+        fresh = ModelManager(self.config)
+        restore_key(fresh, self.control.state_dir)
+        for manager in (m, fresh):
+            with patch("api.auth.model_manager", manager):
+
+                def check(key):
+                    authorize(
+                        Request(
+                            {
+                                "type": "http",
+                                "headers": [
+                                    (b"authorization", ("Bearer " + key).encode())
+                                ],
+                            }
+                        )
+                    )
+
+                check(secret)
+                with self.assertRaises(HTTPException):
+                    check("initial")
+
+    async def test_add_persist_and_remove_id(self):
+        name = "new-model"
+        path = "/api/models/" + name
+        profile = {"path": "folder with space/q.basalt", "persistent": True, "idle": 0}
+        self.assertEqual(
+            (
+                await self.client.post(path, json=profile, headers=self.headers)
+            ).status_code,
+            201,
+        )
+        self.assertEqual(self.manager.registry.get(name).engine, "basalt")
+        self.manager.last_used[name] = 0
+        await self.manager.unload_if_idle()
+        self.assertIn(name, self.manager.last_used)
+        for bad in (name, "auto", "gateway", "classifier", "chat", "!"):
+            self.assertEqual(
+                (
+                    await self.client.post(
+                        "/api/models/" + bad, json=profile, headers=self.headers
+                    )
+                ).status_code,
+                409,
+            )
+        other = Control(ModelManager(self.config), self.models, self.control.state_dir)
+        other.restore()
+        self.assertTrue(other.manager.registry.get(name).persistent)
+        self.assertTrue(other.snapshot()["slots"][name]["created"])
+        self.assertEqual(
+            (await self.client.delete(path, headers=self.headers)).status_code, 200
+        )
+        self.assertTrue(self.pack.exists())
+        self.assertNotIn(name, self.manager.registry.names())
+        self.assertNotIn(name, self.manager.states)
+        self.assertNotIn(name, self.control.path.read_text())
+
+    async def test_image_settings_safe_fields_and_restore(self):
+        from dashboard.settings import ImageSettings
+
+        config = {
+            "enabled": True,
+            "model": "flux",
+            "steps": 4,
+            "sampling_method": "euler",
+            "signed_url_secret": "never-include-this",
+        }
+        self.manager.config["image_generation"] = config
+        self.control.images = ImageSettings(self.manager, self.control.state_dir)
+        url = "/api/images"
+        for invalid in (
+            {"steps": 0},
+            {"allowed_sizes": ["640x1"]},
+            {"sd_cli": "bad"},
+            {"sampling_method": "invalid"},
+        ):
+            r = await self.client.put(url, json=invalid, headers=self.headers)
+            self.assertIn(r.status_code, (409, 422))
+        self.assertEqual(config["steps"], 4)
+        async with self.manager._request_lock:
+            task = asyncio.create_task(
+                self.client.put(
+                    url,
+                    headers=self.headers,
+                    json={"steps": 10, "allowed_sizes": ["512x512"], "cpu_only": True},
+                )
+            )
+            await asyncio.sleep(0.02)
+            self.assertFalse(task.done())
+        self.assertEqual((await task).status_code, 200)
+        self.assertEqual(config["steps"], 10)
+        self.assertTrue(config["cpu_only"])
+        self.assertNotIn(
+            "never-include-this",
+            (await self.client.get("/api/state", headers=self.headers)).text,
+        )
+        config["steps"] = 1
+        self.control.images.restore()
+        self.assertEqual(config["steps"], 10)
+        await self.client.delete(url, headers=self.headers)
+        self.assertEqual(config["steps"], 4)
+        self.assertEqual(config["signed_url_secret"], "never-include-this")

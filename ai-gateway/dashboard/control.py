@@ -4,8 +4,10 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shlex
 import shutil
+import socket
 import time
 from collections import deque
 from dataclasses import replace
@@ -15,7 +17,10 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from models.registry import ModelDefinition
+
 from .library import Downloads, catalog
+from .settings import ImageSettings, write_json
 
 
 def command_args(model):
@@ -42,6 +47,7 @@ class Profile(BaseModel):
     top_p: float | None = Field(None, gt=0, le=1)
     idle: int = Field(600, ge=0, le=604800)
     vision: bool = False
+    persistent: bool = False
 
 
 class Events(logging.Handler):
@@ -75,12 +81,14 @@ class Control:
         self.path = state_dir / "profiles.json"
         self.events = Events()
         self.downloads = Downloads(self.root, self.events.add)
+        self.created = set()
+        self.images = ImageSettings(manager, state_dir)
         self.cfg = manager.config.get("dashboard", {})
         self.original = {
             k: m
             for k, m in manager.models.items()
             if "/" not in k
-            and not m.persistent
+            and k != "classifier"
             and (m.start_command or m.basalt)
             and k != manager.config["gateway"].get("classifier_model")
             and urlsplit(m.endpoint).hostname in ("localhost", "127.0.0.1")
@@ -90,6 +98,10 @@ class Control:
         self.events.add("Dashboard connected to Orchestra")
 
     def restore(self):
+        try:
+            self.images.restore()
+        except (ValueError, OSError):
+            self.events.add("Invalid saved image settings. Using YAML.")
         if not self.path.exists():
             return
         try:
@@ -101,14 +113,84 @@ class Control:
             return
         files = catalog(self.root)
         for name, item in data.items():
-            if name not in self.original:
-                continue
             try:
-                profile = Profile.model_validate(item)
-                self.manager.replace_model(self.definition(name, profile, files))
-                self.saved[name] = profile.model_dump()
+                if isinstance(item, dict) and item.get("created") is True:
+                    profile = Profile.model_validate(item.get("profile"))
+                    self._register(name, profile, files)
+                elif name in self.original:
+                    profile = Profile.model_validate(item)
+                    self.manager.replace_model(self.definition(name, profile, files))
+                    self.saved[name] = profile.model_dump()
             except (ValueError, OSError):
                 self.events.add("Skipped unavailable profile for " + name)
+
+    def _persist(self):
+        write_json(
+            self.path,
+            {
+                k: {"created": True, "profile": v} if k in self.created else v
+                for k, v in self.saved.items()
+            },
+        )
+
+    def _register(self, name, profile, files):
+        m = self.manager
+        image = m.config.get("image_generation", {})
+        reserved = {
+            "auto",
+            "gateway",
+            "classifier",
+            m.config["gateway"].get("classifier_model", "chat"),
+            image.get("model"),
+            *image.get("aliases", []),
+            *m.config.get("routes", {}),
+            *m.models,
+        }
+        if (
+            not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", name)
+            or name in reserved
+        ):
+            raise ValueError(
+                "Use a unique model ID (1–64 letters, digits, dots, underscores or hyphens)."
+            )
+        used = {urlsplit(model.endpoint).port for model in m.models.values()}
+        for port in range(18100, 18200):
+            if port in used:
+                continue
+            try:
+                with socket.socket() as sock:
+                    sock.bind(("127.0.0.1", port))
+                break
+            except OSError:
+                continue
+        else:
+            raise ValueError("No free local model port in 18100–18199.")
+        base = ModelDefinition(
+            name=name,
+            endpoint=f"http://127.0.0.1:{port}/v1",
+            upstream_model=name,
+            timeout=m.request_timeout,
+        )
+        self.original[name] = base
+        try:
+            m.add_model(self.definition(name, profile, files))
+        except BaseException:
+            self.original.pop(name)
+            raise
+        self.saved[name] = profile.model_dump()
+        self.created.add(name)
+
+    async def create(self, name, profile):
+        async with self.manager._request_lock:
+            self._register(name, profile, await asyncio.to_thread(catalog, self.root))
+            try:
+                self._persist()
+            except OSError:
+                self.manager.remove_model(name)
+                del self.original[name], self.saved[name]
+                self.created.remove(name)
+                raise
+            self.events.add("Registered model " + name)
 
     def definition(self, name, p, files):
         old = self.original[name]
@@ -127,6 +209,8 @@ class Control:
             endpoint=f"http://127.0.0.1:{port}/v1",
             defaults=defaults,
             idle_timeout_seconds=p.idle,
+            persistent=p.persistent,
+            reserves_gpu=p.persistent and p.layers > 0,
             health_path="/models",
         )
         if path.suffix.lower() == ".basalt":
@@ -228,11 +312,24 @@ class Control:
         return replace(base, engine="llama.cpp", start_command=args, basalt={})
 
     async def apply(self, name, profile, load=False):
-        if name not in self.original:
-            raise ValueError("Unknown managed model.")
         m = self.manager
         async with m._request_lock:
+            if name not in self.original:
+                raise ValueError("Unknown managed model.")
             old = m.models[name]
+            if profile is None and name in self.created:
+                await m.unload_model(name)
+                prior = self.saved.pop(name)
+                try:
+                    self._persist()
+                except OSError:
+                    self.saved[name] = prior
+                    raise
+                m.remove_model(name)
+                self.original.pop(name)
+                self.created.remove(name)
+                self.events.add("Removed model ID " + name)
+                return
             new = (
                 self.original[name]
                 if profile is None
@@ -245,27 +342,22 @@ class Control:
                 updated.pop(name, None)
             else:
                 updated[name] = profile.model_dump()
-            staging = self.path.with_suffix(".tmp")
+            if name not in m._processes and await asyncio.to_thread(m._listening, new):
+                raise ValueError("Port is occupied by an external process.")
+            await m.unload_model(name)
+            m.replace_model(new)
+            previous = self.saved
             try:
-                staging.write_text(json.dumps(updated, indent=2))
-                if name not in m._processes and await asyncio.to_thread(
-                    m._listening, new
-                ):
-                    raise ValueError("Port is occupied by an external process.")
+                if load:
+                    await m.ensure_ready(name)
+                self.saved = updated
+                self._persist()
+            except BaseException:
+                self.saved = previous
                 await m.unload_model(name)
-                m.replace_model(new)
-                try:
-                    if load:
-                        await m.ensure_ready(name)
-                    staging.replace(self.path)
-                    self.saved = updated
-                except BaseException:
-                    await m.unload_model(name)
-                    m.replace_model(old)
-                    self.events.add("Change rolled back for " + name)
-                    raise
-            finally:
-                staging.unlink(missing_ok=True)
+                m.replace_model(old)
+                self.events.add("Change rolled back for " + name)
+                raise
             self.events.add(
                 ("Saved settings for " if profile else "Restored YAML for ") + name
             )
@@ -304,6 +396,7 @@ class Control:
             rel = Path(path).expanduser().resolve().relative_to(self.root)
             return Profile(
                 path=str(rel),
+                persistent=model.persistent,
                 idle=model.idle_timeout_seconds
                 if model.idle_timeout_seconds is not None
                 else self.manager.config["gateway"].get("idle_timeout_seconds", 600),
@@ -312,17 +405,26 @@ class Control:
         except (ValueError, TypeError, OSError):
             return None
 
-    def snapshot(self):
+    def inventory(self):
         disk = shutil.disk_usage(self.root)
+        return {
+            "files": catalog(self.root),
+            "disk": {"total": disk.total, "free": disk.free},
+        }
+
+    def snapshot(self, inventory=None):
         slots = {
             name: dict(
                 profile=self.saved.get(name) or self.initial(name),
                 custom=name in self.saved,
+                created=name in self.created,
+                persistent=self.manager.models[name].persistent,
             )
             for name in self.original
         }
         return dict(
             slots=slots,
-            files=catalog(self.root),
-            disk=dict(total=disk.total, free=disk.free),
+            image=self.images.snapshot(),
+            key_rotated=bool(self.manager.api_digest),
+            **(inventory or self.inventory()),
         )

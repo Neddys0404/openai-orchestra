@@ -195,7 +195,7 @@ def _image_chat_content(image: ImageResult) -> str:
 
 async def _stream_image_chat_response(
     prompt: str,
-    size: str,
+    size: str | None,
     base_url: str,
     model_name: str,
 ) -> AsyncIterator[str]:
@@ -361,7 +361,7 @@ async def chat_completions(request: Request):
 
                 logger.warning("Using original prompt after refinement failure.")
 
-            image_size = "1024x1024"
+            image_size = body.size
             logger.warning("Sending prompt to image backend.")
 
             if body.stream:

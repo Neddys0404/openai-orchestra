@@ -15,6 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from .control import Control, Profile
+from .settings import ImageParameters, fingerprint, rotate_key, state_directory
 
 
 class Link(BaseModel):
@@ -49,13 +50,41 @@ def create_site(control, key):
 
     @site.get("/api/state")
     async def state():
-        snapshot = await asyncio.to_thread(control.snapshot)
+        snapshot = control.snapshot(await asyncio.to_thread(control.inventory))
         return dict(
             **snapshot,
             health=control.manager.health(),
             events=list(control.events.rows),
             jobs=list(control.downloads.jobs.values())[::-1],
         )
+
+    @site.put("/api/client-key")
+    async def update_key(request: Request):
+        # Validate manually so validation errors never echo a submitted secret.
+        raw = await request.body()
+        if len(raw) > 256 or not raw.isascii():
+            raise HTTPException(400, "Invalid API key format.")
+        rotate_key(control, raw.decode("ascii"), key)
+        return {"ok": True}
+
+    @site.put("/api/images")
+    async def update_images(params: ImageParameters):
+        async with control.manager._request_lock:
+            control.images.update(params)
+            control.events.add("Saved image generation settings")
+        return {"ok": True}
+
+    @site.delete("/api/images")
+    async def reset_images():
+        async with control.manager._request_lock:
+            control.images.update(None)
+            control.events.add("Restored image generation settings")
+        return {"ok": True}
+
+    @site.post("/api/models/{name}", status_code=201)
+    async def create(name: str, profile: Profile):
+        await control.create(name, profile)
+        return {"ok": True}
 
     @site.post("/api/downloads", status_code=202)
     async def download(link: Link):
@@ -125,19 +154,18 @@ async def dashboard(manager):
     if not key:
         yield
         return
-    if len(key) < 16 or key == manager.config["gateway"].get("api_key"):
+    if (
+        len(key) < 16
+        or key == manager.config["gateway"].get("api_key")
+        or fingerprint(key) == manager.api_digest
+    ):
         raise RuntimeError("Use a separate dashboard key of at least 16 characters.")
     root = Path(
         os.getenv(
             "ORCHESTRA_MODELS_DIR", Path(__file__).resolve().parents[2] / "models"
         )
     )
-    state = Path(
-        os.getenv(
-            "ORCHESTRA_STATE_DIR", Path(__file__).resolve().parents[1] / ".dashboard"
-        )
-    )
-    control = Control(manager, root, state)
+    control = Control(manager, root, state_directory())
     control.restore()
     loggers = {
         logging.getLogger(name): logging.getLogger(name).level

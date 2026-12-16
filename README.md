@@ -69,10 +69,24 @@ dashboard:
 
 ### Switch models and edit launch parameters
 
-1. Select an **API model ID** in Launch settings. It must be a managed, nonpersistent local answer model on `localhost` or `127.0.0.1` with an explicit port. Classifiers and external servers stay outside dashboard control.
+1. Select an **API model ID** in Launch settings. Existing IDs must be managed local answer models on `localhost` or `127.0.0.1` with an explicit port. The classifier and external servers stay outside dashboard control.
 2. Search the **Model library** and choose a file. Orchestra scans nested directories, groups complete split GGUF sets and hides projector files, symlinks and partial downloads. File extensions select llama.cpp or Basalt. Check that the weights are compatible with the engine before loading.
 3. Adjust context length, idle timeout and engine parameters. GGUF supports GPU layers, CPU threads, batch size and an optional adjacent `mmproj*.gguf`. Basalt supports GPU index, KV format and dynamic vision. Advanced settings also supply sampling defaults. Explicit API request values take priority. Changing files builds a new profile. Review the settings before saving, especially if the YAML uses custom engine flags.
 4. **Save** unloads the selected managed server and applies the new profile on next request. **Save & load** also starts the engine immediately and restores the previous definition if startup fails. Changes wait for active requests and streams. The square stop button unloads the selected managed process. **Restore YAML** removes its override. Profiles survive restarts without rewriting your YAML.
+
+### Add IDs and keep a model loaded
+
+Choose a file and its launch settings, then click **Add ID**. Enter a unique public name such as `qwen4-code`. New IDs appear in `GET /v1/models` immediately and can be selected directly by clients. They use a free internal loopback port in the range 18100–18199. Existing routes stay unchanged. **Remove ID** unloads and unregisters a dashboard-created ID without deleting its weights. IDs defined in YAML retain the **Restore YAML** action.
+
+Enable **Keep model loaded** and click **Save & load** to keep that ID in memory beyond the idle timeout. **Save** alone waits for the first request. A pinned GPU model can block other GPU launches. Use the square stop button to free memory or turn off persistence and save. Image generation and shutdown still release pinned models. Persistence saves the setting across restarts and weights load on demand.
+
+### Settings
+
+**Gateway API key** controls API clients on port 8000. Generate a random key or enter and confirm 24–256 printable ASCII characters without spaces. Copy it to your password manager before clicking **Change API key**. The previous key stops working for new requests immediately. The dashboard key, upstream credentials and YAML stay unchanged. Signed image links using the gateway key expire on rotation unless you set a separate `signed_url_secret`.
+
+The dashboard stores only a SHA-256 digest in `credential.json` in the private state directory. It takes priority over the environment and YAML. If a client key is lost, sign in with the dashboard key and generate a replacement. Keep the same state volume mounted on upgrades. Removing that volume reactivates the configured fallback key.
+
+**Image generation** controls sampler, steps, CFG scale, flow shift, allowed sizes, timeout, thread count, VRAM budget, automatic fitting and CPU offloading for the configured image runtime. Enter comma-separated sizes such as `1024x1024, 768x1024`. Dimensions must be multiples of eight from 64 to 4096. The first size is the default for direct and chat-generated images when clients omit a size. Changes wait for active work, then apply to subsequent jobs. **Restore YAML** clears these overrides. Executable and weight paths remain in `config.yaml`.
 
 ### Downloads and logs
 
@@ -211,7 +225,7 @@ For chat, `auto`, `gateway` or an omitted model asks the classifier to choose a 
 - `startup_timeout` limits model startup. `timeout` sets the upstream request timeout and defaults to `gateway.request_timeout`. Timeouts are in seconds.
 - The chat and completion semaphore limits admitted requests. One shared lock serializes inference and image jobs. Streams retain the lock through completion or disconnect.
 - A new managed launch stops other nonpersistent servers first. Idle checks run every five seconds. Per-model `idle_timeout_seconds` overrides the gateway setting. Graceful shutdown stops owned process groups. Externally started servers remain under operator control.
-- A persistent CPU classifier on a separate port stays warm after first use during normal switching. Persistent GPU models can prevent another model from fitting. A persistent Basalt process blocks other managed launches. Image generation releases all owned models, including the classifier.
+- A persistent CPU classifier on a separate port stays warm after first use during normal switching. Persistent GPU models can prevent another model from fitting. A persistent Basalt process blocks other managed answer-model launches. Image generation releases all owned models, including the classifier.
 
 ## Install Basalt and Qwen4
 

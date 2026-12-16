@@ -7,6 +7,7 @@ from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import JSONResponse
 
 from dashboard.server import dashboard
+from dashboard.settings import restore_key, state_directory
 from api.health import router as health_router
 from api.images import image_generator, router as images_router, _cleanup_task
 from api.openai import router as openai_router
@@ -23,6 +24,7 @@ async def _idle_monitor() -> None:
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     # Validate configuration before the app starts handling requests.
+    restore_key(model_manager, state_directory())
     model_manager.validate_configuration()
     image_generator.validate_configuration()
     task_idle = asyncio.create_task(_idle_monitor())

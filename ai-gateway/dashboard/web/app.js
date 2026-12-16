@@ -2,6 +2,7 @@
 const $ = (id) => document.getElementById(id),
   all = (q) => document.querySelectorAll(q);
 const paths = {
+  tune: "M3 7h4m4 0h10M3 17h10m4 0h4M7 4h4v6H7zM13 14h4v6h-4z",
   grid: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
   download: "M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5",
   terminal: "M4 6l6 6-6 6m9 0h7",
@@ -58,8 +59,11 @@ function toast(text) {
 async function api(path, method = "GET", body) {
   const res = await fetch("/api/" + path, {
     method,
-    headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
-    body: JSON.stringify(body),
+    headers: {
+      Authorization: "Bearer " + key,
+      "Content-Type": path === "client-key" ? "text/plain" : "application/json",
+    },
+    body: path === "client-key" ? body : JSON.stringify(body),
   });
   if (res.status === 401) {
     $("login").hidden = false;
@@ -77,14 +81,21 @@ async function api(path, method = "GET", body) {
   return value;
 }
 function show(view) {
+  if (view !== "preferences") clearKey();
   tab = view;
+  $("preferences").hidden = view !== "preferences";
+  $("add").hidden = view === "preferences";
+  if (view === "preferences") fillSettings();
   all("[data-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tab === view));
-  $("title").textContent = { overview: "Model dashboard", downloads: "Downloads", logs: "Gateway activity" }[
-    view
-  ];
+  $("title").textContent = {
+    overview: "Model dashboard",
+    downloads: "Downloads",
+    logs: "Gateway activity",
+    preferences: "Settings",
+  }[view];
   $("overview").hidden = view !== "overview";
   $("downloads").hidden = view !== "downloads";
-  $("logs").hidden = view === "downloads";
+  $("logs").hidden = view === "downloads" || view === "preferences";
   $("logs").style.marginTop = view === "logs" ? "0" : "22px";
   $("logTools").hidden = view !== "logs";
   $("expand").hidden = view === "logs";
@@ -207,7 +218,14 @@ function choose(path) {
   const current = data.slots[$("slot").value]?.profile;
   selected = path || current?.path || data.files[0]?.path || "";
   const file = data.files.find((f) => f.path === selected);
-  const baseline = { context: 8192, layers: 99, gpu: 0, kv: "int8", idle: 600 };
+  const baseline = {
+    persistent: data.slots[$("slot").value]?.persistent,
+    context: 8192,
+    layers: 99,
+    gpu: 0,
+    kv: "int8",
+    idle: 600,
+  };
   const source = current?.path === selected ? current : baseline;
   for (const field of $("settings").elements) {
     if (!field.name) continue;
@@ -227,6 +245,12 @@ function controls() {
     slot = data.slots[name],
     state = data.health.models[name];
   $("settings").hidden = !slot;
+  $("slot").disabled = busy || !slot;
+  $("newModel").disabled = busy || !data.files.some((f) => f.path === selected);
+  $("reset").textContent = slot?.created ? "Remove ID" : "Restore YAML";
+  const pinned = $("settings").elements.persistent.checked;
+  $("pinNote").hidden = !pinned;
+  $("settings").elements.idle.readOnly = pinned;
   $("noSlot").hidden = !!slot;
   $("reset").disabled = busy || !slot?.custom;
   for (const field of $("settings").elements) field.disabled = busy;
@@ -283,9 +307,14 @@ async function refresh(wait = false) {
     $("workspace").hidden = false;
     $("connected").classList.add("online");
     $("connected").textContent = "Online";
+    const names = Object.keys(data.slots);
+    const prior = $("slot").value;
+    if (first || JSON.stringify(names) !== JSON.stringify(Array.from($("slot").options, (o) => o.value))) {
+      $("slot").replaceChildren(...names.map((n) => new Option(n, n)));
+      if (names.includes(prior)) $("slot").value = prior;
+      else choose();
+    }
     if (first) {
-      $("slot").replaceChildren(...Object.keys(data.slots).map((n) => new Option(n, n)));
-      choose();
       show("overview");
     }
     renderStats();
@@ -362,18 +391,17 @@ $("download").onsubmit = async (e) => {
 async function change(action) {
   if (busy) return;
   const name = $("slot").value;
-  if (action === "reset" && !confirm("Unload " + name + " and restore its original YAML settings?")) return;
-  const profile = { path: selected };
-  for (const f of $("settings").elements)
-    if (f.name)
-      profile[f.name] =
-        f.type === "checkbox"
-          ? f.checked
-          : f.name === "kv"
-            ? f.value
-            : f.value === ""
-              ? null
-              : Number(f.value);
+  const removing = data.slots[name]?.created;
+  if (
+    action === "reset" &&
+    !confirm(
+      removing
+        ? "Remove " + name + " and unload it? Files on disk will be kept."
+        : "Unload " + name + " and restore its original YAML settings?",
+    )
+  )
+    return;
+  const profile = currentProfile();
   busy = true;
   controls();
   renderLibrary(true);
@@ -387,9 +415,12 @@ async function change(action) {
     toast(
       name +
         " · " +
-        { reset: "YAML restored", save: "Settings saved", load: "Model ready", stop: "Server unloaded" }[
-          action
-        ],
+        {
+          reset: removing ? "ID removed" : "YAML restored",
+          save: "Settings saved",
+          load: "Model ready",
+          stop: "Server unloaded",
+        }[action],
     );
   } catch (e) {
     toast(e.message);
@@ -406,3 +437,133 @@ $("settings").onsubmit = (e) => {
 $("reset").onclick = () => change("reset");
 $("stop").onclick = () => change("stop");
 setInterval(refresh, 2000);
+
+function currentProfile() {
+  const profile = { path: selected };
+  for (const f of $("settings").elements)
+    if (f.name)
+      profile[f.name] =
+        f.type === "checkbox"
+          ? f.checked
+          : f.name === "kv"
+            ? f.value
+            : f.value === ""
+              ? null
+              : Number(f.value);
+  return profile;
+}
+$("settings").elements.persistent.onchange = controls;
+$("newModel").onclick = () => {
+  if (!$("settings").reportValidity()) return;
+  $("createFile").textContent = selected;
+  $("newName").value = "";
+  $("createError").textContent = "";
+  $("createDialog").showModal();
+};
+$("dismiss").onclick = () => $("createDialog").close();
+$("createForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const name = $("newName").value;
+  e.submitter.disabled = true;
+  try {
+    await api("models/" + encodeURIComponent(name), "POST", currentProfile());
+    $("createDialog").close();
+    await refresh(true);
+    $("slot").value = name;
+    choose();
+    toast("Added " + name + " to /v1/models");
+  } catch (error) {
+    $("createError").textContent = error.message;
+  } finally {
+    e.submitter.disabled = false;
+  }
+};
+function fillSettings() {
+  $("keySource").textContent = data.key_rotated ? "Rotated" : "Configured";
+  const image = data.image;
+  $("images").hidden = !image;
+  $("imageName").textContent = image?.model || "Disabled";
+  $("imageInfo").textContent = image
+    ? "Applies to the next image job, including requests routed from chat."
+    : "Enable image_generation in config.yaml to edit this runtime.";
+  if (!image) return;
+  $("resetImage").disabled = !image.custom;
+  $("images").elements.sampling_method.replaceChildren(...image.samplers.map((v) => new Option(v, v)));
+  for (const field of $("images").elements) {
+    if (!field.name) continue;
+    const value = image.params[field.name];
+    if (field.type === "checkbox") field.checked = value;
+    else field.value = Array.isArray(value) ? value.join(", ") : (value ?? "");
+  }
+}
+async function saveImage(reset) {
+  if (reset && !confirm("Restore image settings from config.yaml?")) return;
+  const values = {};
+  for (const field of $("images").elements) {
+    if (!field.name) continue;
+    values[field.name] =
+      field.type === "checkbox"
+        ? field.checked
+        : field.name === "allowed_sizes"
+          ? field.value.split(",").map((s) => s.trim().toLowerCase())
+          : field.value === ""
+            ? null
+            : field.name === "auto_fit"
+              ? field.value === "true"
+              : field.type === "number"
+                ? Number(field.value)
+                : field.value;
+  }
+  const submit = $("images").querySelector(".primary");
+  submit.disabled = $("resetImage").disabled = true;
+  try {
+    await api("images", reset ? "DELETE" : "PUT", reset ? undefined : values);
+    await refresh(true);
+    fillSettings();
+    toast(reset ? "Restored image settings" : "Saved image settings");
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    submit.disabled = false;
+    $("resetImage").disabled = !data.image?.custom;
+  }
+}
+$("images").onsubmit = (e) => {
+  e.preventDefault();
+  saveImage(false);
+};
+$("resetImage").onclick = () => saveImage(true);
+function reveal(show) {
+  $("newKey").type = show ? "text" : "password";
+  $("revealKey").textContent = show ? "Hide key" : "Show key";
+}
+function clearKey() {
+  $("rotate").reset();
+  reveal(false);
+}
+$("revealKey").onclick = () => reveal($("newKey").type === "password");
+$("generateKey").onclick = () => {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  $("newKey").value = $("confirmKey").value =
+    "sk-" + Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  reveal(true);
+  $("newKey").select();
+};
+$("rotate").onsubmit = async (e) => {
+  e.preventDefault();
+  const secret = $("newKey").value;
+  if (secret !== $("confirmKey").value) return toast("The keys do not match.");
+  if (!confirm("Have you saved your new key? This immediately revokes the previous API key.")) return;
+  e.submitter.disabled = true;
+  try {
+    await api("client-key", "PUT", secret);
+    clearKey();
+    await refresh(true);
+    $("keySource").textContent = "Rotated";
+    toast("API key changed. Update your clients.");
+  } catch (error) {
+    toast(error.message);
+  } finally {
+    e.submitter.disabled = false;
+  }
+};

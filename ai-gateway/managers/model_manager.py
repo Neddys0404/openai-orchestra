@@ -41,6 +41,7 @@ class ModelManager:
         self.active_model: str | None = None
         self.last_used: dict[str, float] = {}
         self._processes: dict[str, subprocess.Popen[Any]] = {}
+        self.api_digest = None
         self.requests = 0
         self._switch = asyncio.Lock()
         self._runtime = {}
@@ -56,6 +57,21 @@ class ModelManager:
         self.started_at = time.monotonic()
         self._request_lock = asyncio.Lock()
 
+    def add_model(self, model):
+        self.registry.add(model)
+        self.models[model.name] = model
+        self.states[model.name] = {"engine": model.engine, "state": "unloaded"}
+
+    def remove_model(self, name):
+        if name in self._processes:
+            raise RuntimeError("Cannot remove a running model")
+        self.registry.remove(name)
+        del self.models[name]
+        del self.states[name]
+        self.last_used.pop(name, None)
+        if self.active_model == name:
+            self.active_model = None
+
     def replace_model(self, model):
         """Caller holds admission or is initializing the gateway before serving."""
         if model.name in self._processes:
@@ -66,7 +82,9 @@ class ModelManager:
 
     def validate_configuration(self) -> None:
         gateway_config = self.config.get("gateway", {})
-        if gateway_config.get("require_api_key") and not gateway_config.get("api_key"):
+        if gateway_config.get("require_api_key") and not (
+            gateway_config.get("api_key") or self.api_digest
+        ):
             env_name = gateway_config.get("api_key_env", "AI_GATEWAY_API_KEY")
             raise RuntimeError(
                 f"Required gateway API key is missing. Set the {env_name} environment variable."
@@ -163,7 +181,15 @@ class ModelManager:
                     if self.models[name].persistent:
                         raise RuntimeError("Endpoint reserved by persistent model")
                     await self.unload_model(name)
-            if not await self.is_running(model_name):
+            if (
+                model_name not in self.config.get("models", {})
+                and model_name not in self._processes
+            ):
+                # A loopback port chosen for a new ID may have been claimed since registration.
+                if await asyncio.to_thread(self._listening, model):
+                    raise RuntimeError(f"Port for {model_name} is already in use")
+                await self._start(model)
+            elif not await self.is_running(model_name):
                 await self._start(model)
             self.active_model = model_name
             self.last_used[model_name] = time.monotonic()
@@ -196,14 +222,16 @@ class ModelManager:
                 self._listening, model
             ):
                 raise RuntimeError(f"Basalt port occupied for {name}")
+            classifier = self.config["gateway"].get("classifier_model")
             for other in list(self._processes):
-                if (
-                    self.models[other].persistent
-                    and self.models[other].engine == "basalt"
+                resident = self.models[other]
+                if resident.persistent and (
+                    resident.engine == "basalt" or resident.reserves_gpu
                 ):
-                    raise RuntimeError(
-                        f"Persistent Basalt model {other} reserves the GPU"
-                    )
+                    if name != classifier:
+                        raise RuntimeError(
+                            f"Persistent model {other} reserves the GPU. Unload it before switching."
+                        )
                 if not self.models[other].persistent:
                     await self.unload_model(other)
             if os.name == "nt":
@@ -377,6 +405,7 @@ class ModelManager:
                 name: {
                     **state,
                     "managed": name in self._processes,
+                    "persistent": self.models[name].persistent,
                     "pid": self._processes[name].pid
                     if name in self._processes
                     else None,

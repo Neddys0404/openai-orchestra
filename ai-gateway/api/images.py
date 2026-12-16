@@ -56,9 +56,16 @@ class ImageResult:
     path: Path
 
 
+def _signing_secret():
+    if not image_config.get("signed_url_secret") and model_manager.api_digest:
+        return hmac.new(bytes.fromhex(model_manager.api_digest), b"image-url", hashlib.sha256).hexdigest()
+    return image_url_signing_secret
+
+
 def _image_url(filename: str, base_url: str) -> str:
     """Build a short-lived, signed URL for a generated image."""
-    if not isinstance(image_url_signing_secret, str) or not image_url_signing_secret:
+    secret = _signing_secret()
+    if not isinstance(secret, str) or not secret:
         raise RuntimeError(
             "Image URL signing requires image_generation.signed_url_secret "
             "or gateway.api_key."
@@ -66,7 +73,7 @@ def _image_url(filename: str, base_url: str) -> str:
     expires = int(time.time()) + image_url_ttl_seconds
     payload = f"{filename}:{expires}".encode("utf-8")
     signature = hmac.new(
-        image_url_signing_secret.encode("utf-8"), payload, hashlib.sha256
+        secret.encode("utf-8"), payload, hashlib.sha256
     ).hexdigest()
     url_base = canonical_base_url or base_url
     query = urlencode({"expires": expires, "signature": signature})
@@ -75,7 +82,8 @@ def _image_url(filename: str, base_url: str) -> str:
 
 def _has_valid_image_signature(image_name: str, request: Request) -> bool:
     """Return whether a request carries a valid, unexpired image URL signature."""
-    if not isinstance(image_url_signing_secret, str) or not image_url_signing_secret:
+    secret = _signing_secret()
+    if not isinstance(secret, str) or not secret:
         return False
     try:
         expires = int(request.query_params["expires"])
@@ -86,7 +94,7 @@ def _has_valid_image_signature(image_name: str, request: Request) -> bool:
         return False
     payload = f"{image_name}:{expires}".encode("utf-8")
     expected_signature = hmac.new(
-        image_url_signing_secret.encode("utf-8"), payload, hashlib.sha256
+        secret.encode("utf-8"), payload, hashlib.sha256
     ).hexdigest()
     return hmac.compare_digest(provided_signature, expected_signature)
 
@@ -102,7 +110,7 @@ async def _stop_process(process: asyncio.subprocess.Process) -> None:
         await asyncio.shield(process.wait())
 
 def _validate_image_size(size: str | None) -> str:
-    return size or "1024x1024"
+    return size or (image_config.get("allowed_sizes") or ["1024x1024"])[0]
 
 
 def _validate_images_response_format(response_format: str | None) -> Literal["url", "b64_json"]:

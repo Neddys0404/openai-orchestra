@@ -14,6 +14,7 @@ class ModelDefinition:
     start_command: str | list[str] | None = field(default=None, repr=False)
     startup_timeout: float = 300.0
     persistent: bool = False
+    reserves_gpu: bool = False
     engine: str = "remote"
     upstream_model: str = ""
     basalt: dict = field(default_factory=dict, repr=False)
@@ -85,6 +86,14 @@ class ModelRegistry:
             return self._models[name]
         except KeyError as error:
             raise ValueError(f"Model '{name}' is not configured.") from error
+
+    def add(self, model: ModelDefinition):
+        if model.name in self._models:
+            raise ValueError("Model ID already exists")
+        self._models[model.name] = model
+
+    def remove(self, name: str):
+        del self._models[name]
 
     def replace(self, model: ModelDefinition) -> None:
         self.get(model.name)

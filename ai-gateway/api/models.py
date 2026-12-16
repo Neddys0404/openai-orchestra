@@ -95,7 +95,7 @@ class CompletionRequest(BaseModel):
 class ImageGenerationRequest(BaseModel):
     prompt: str = Field(..., min_length=1)
     n: int = 1
-    size: str = "1024x1024"
+    size: str | None = None
     response_format: str = "b64_json"
 
     @field_validator("n")
