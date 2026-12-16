@@ -2,7 +2,7 @@
 
 OpenAI Orchestra gives clients one OpenAI-compatible API for local **llama.cpp**, local **Basalt** and **remote** models. Clients can choose a model directly or let a classifier route chat requests. Orchestra starts managed servers on demand, queues requests and releases GPU resources when switching models or generating images.
 
-[Quick start](#quick-start) · [Engine selection](#choose-an-engine-in-configyaml) · [Routing](#switch-engines-without-changing-clients) · [Basalt installation](#install-basalt-and-qwen4) · [API](#use-the-api) · [Images](#image-generation) · [Docker](#docker) · [Services](#persistent-services) · [Troubleshooting](#troubleshooting)
+[Quick start](#quick-start) · [Dashboard](#model-dashboard) · [Engine selection](#choose-an-engine-in-configyaml) · [Routing](#switch-engines-without-changing-clients) · [Basalt installation](#install-basalt-and-qwen4) · [API](#use-the-api) · [Images](#image-generation) · [Docker](#docker) · [Services](#persistent-services) · [Troubleshooting](#troubleshooting)
 
 ## Quick start
 
@@ -24,6 +24,63 @@ Start one worker. Keep the same API key available to your client. The command ru
 ```
 
 Point clients at `http://127.0.0.1:8000/v1`. Interactive API documentation is at [localhost:8000/docs](http://127.0.0.1:8000/docs). To try a separate configuration, export `ORCHESTRA_CONFIG` with its absolute path before launching. Restart the worker after changing YAML. Multiple workers would compete for the same ports and GPU.
+
+## Model dashboard
+
+Orchestra can host an administration website on **port 8080** alongside the OpenAI API on **port 8000**. The dashboard uses its own private key and shares the gateway's model manager and request queue. It is disabled until a dashboard key is configured. Keep the listener on loopback, a private VPN address or behind a TLS proxy. Do not expose it directly to the public internet.
+
+### Enable the website
+
+From the checkout root, prepare a dedicated key. Store it in a password manager. The browser only holds it in memory until you reload or sign out.
+
+```bash
+mkdir -p models/downloads
+test -e .dashboard-key || (umask 077 && python3 -c 'import secrets; print(secrets.token_urlsafe(32))' > .dashboard-key)
+cat .dashboard-key
+```
+
+For **Docker**, use the dashboard overlay with your choice of engine build. These commands include Basalt. Omit `-f compose.basalt.yaml` for the ordinary GPU image, or use `-f docker-compose.yml.cpuonly -f compose.dashboard.yaml` for CPU. Keep the existing gateway API key and YAML.
+
+```bash
+files=(-f docker-compose.yml.gpu -f compose.basalt.yaml -f compose.dashboard.yaml)
+docker compose "${files[@]}" config -q
+docker compose "${files[@]}" up -d --build
+```
+
+By default, open [the dashboard](http://127.0.0.1:8080) on the server or use `ssh -L 8080:127.0.0.1:8080 user@server` from your workstation. To serve other devices over a VPN, set `ORCHESTRA_ADMIN_BIND` to the server's private VPN IPv4 address before running Compose and browse to that address on port 8080. Use the same overlays and address for future upgrades. The overlay keeps the parent model mount read-only, mounts `models/downloads` writable and persists profiles, sessions and images in named volumes. Back up any pre-existing container-only data before recreating a container.
+
+For **native** use, export these variables before the quick-start command or set absolute paths in your service environment.
+
+```bash
+export ORCHESTRA_DASHBOARD_KEY_FILE="$PWD/.dashboard-key"
+export ORCHESTRA_MODELS_DIR="$PWD/models"
+export ORCHESTRA_DASHBOARD_HOST=127.0.0.1
+export ORCHESTRA_DASHBOARD_PORT=8080
+```
+
+Alternatively, supply `ORCHESTRA_DASHBOARD_KEY` directly in a private service environment. The key must differ from your client API key and contain at least 16 characters. The file setting takes precedence. Native profiles default to `ai-gateway/.dashboard`. Override with `ORCHESTRA_STATE_DIR`. If the runtime binaries are outside PATH, add a top-level block to `config.yaml` with the correct absolute paths.
+
+```yaml
+dashboard:
+  llama_executable: /opt/llama.cpp/build/bin/llama-server
+  basalt_executable: /opt/basalt/bin/basalt
+  basalt_directory: /opt/basalt
+```
+
+### Switch models and edit launch parameters
+
+1. Select an **API model ID** in Launch settings. It must be a managed, nonpersistent local answer model on `localhost` or `127.0.0.1` with an explicit port. Classifiers and external servers stay outside dashboard control.
+2. Search the **Model library** and choose a file. Orchestra scans nested directories, groups complete split GGUF sets and hides projector files, symlinks and partial downloads. File extensions select llama.cpp or Basalt. Check that the weights are compatible with the engine before loading.
+3. Adjust context length, idle timeout and engine parameters. GGUF supports GPU layers, CPU threads, batch size and an optional adjacent `mmproj*.gguf`. Basalt supports GPU index, KV format and dynamic vision. Advanced settings also supply sampling defaults. Explicit API request values take priority. Changing files builds a new profile. Review the settings before saving, especially if the YAML uses custom engine flags.
+4. **Save** unloads the selected managed server and applies the new profile on next request. **Save & load** also starts the engine immediately and restores the previous definition if startup fails. Changes wait for active requests and streams. The square stop button unloads the selected managed process. **Restore YAML** removes its override. Profiles survive restarts without rewriting your YAML.
+
+### Downloads and logs
+
+Paste an HTTPS Hugging Face file URL containing `/blob/` or `/resolve/` into **Download model**. Supported files end in `.gguf` or `.basalt`. Add each shard of a split model separately. For gated weights, obtain access first and supply a read-only `HF_TOKEN` in the service environment. Only download weights from sources you trust.
+
+The server queues up to 12 jobs and transfers one file at a time into `models/downloads/<owner>/<repo>/<revision>/…`. You can close the tab, sign in again and inspect **Downloads** or cancel an active job. Incomplete files stay out of the library. The gateway checks the format signature and length, and verifies a SHA-256 hash when Hugging Face supplies one. Existing files are never overwritten. Transfers survive browser closure but do not resume across a gateway restart.
+
+**Logs** shows the latest 300 gateway lifecycle, routing and download events with search and pause. It refreshes every two seconds. For verbose engine stderr use the service logs. Live job history and log entries reset when the gateway restarts.
 
 ## Choose an engine in config.yaml
 

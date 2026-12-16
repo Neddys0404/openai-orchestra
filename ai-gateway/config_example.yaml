@@ -1,3 +1,11 @@
+# Optional dashboard on port 8080. Set ORCHESTRA_DASHBOARD_KEY_FILE in
+# the gateway environment. See README.md for Compose and native setup.
+# Set paths below if your executables are outside PATH.
+# dashboard:
+#   llama_executable: /opt/llama.cpp/build/bin/llama-server
+#   basalt_executable: /opt/basalt/bin/basalt
+#   basalt_directory: /opt/basalt
+
 gateway:
   request_timeout: 600
   idle_timeout_seconds: 600

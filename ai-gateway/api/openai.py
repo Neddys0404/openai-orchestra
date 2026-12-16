@@ -20,7 +20,6 @@ from llm.client import UpstreamClient
 from llm.prompt_refiner import ImagePromptRefiner
 from api.images import ImageResult, generate_image, stream_generate_image
 from .models import ChatCompletionRequest, CompletionRequest, Message
-from tools.tool_router import ToolRouter
 from managers.model_manager import model_manager
 from managers.router_manager import RouterManager
 from managers.session_manager import SessionManager
@@ -38,19 +37,12 @@ router_manager = RouterManager(
 prompt_refiner = ImagePromptRefiner(
     model_manager.config.get("prompt_refiner", {}), client
 )
-tool_router = ToolRouter(model_manager.config.get("tools", {}))
 session_directory = Path(gateway_config.get("session_directory", "sessions"))
 if not session_directory.is_absolute():
     session_directory = Path(__file__).parents[1] / session_directory
 session_manager = SessionManager(
     str(session_directory), gateway_config.get("max_recent_messages", 20)
 )
-
-
-def _authorize(request: Request) -> None:
-    api_key = gateway_config.get("api_key")
-    if api_key and request.headers.get("authorization") != f"Bearer {api_key}":
-        raise HTTPException(status_code=401, detail="Invalid API key")
 
 
 def _prompt_from_message(message: dict[str, Any]) -> str:
@@ -297,14 +289,11 @@ async def chat_completions(request: Request):
             body.messages = [Message(**m) for m in context_msgs]
         routing_messages = [msg.model_dump() for msg in body.messages]
         if not body.model or body.model in {"auto", "gateway"}:
-            logger.warning(
-                "\n\nSelected Model are auto, proceed to classifier model\n\n"
-            )
             await model_manager.get_endpoint(router_manager.classifier_model)
         model_name, route = await router_manager.choose_model(
             body.model, routing_messages
         )
-        logger.warning(f"\n\nClassified Model are {model_name} and route: {route}.\n\n")
+        logger.info("Selected %s via %s", model_name, route)
         if route == "image_gen":
             logger.warning("Intent classified: image_gen")
             if body.n is None:
@@ -404,14 +393,6 @@ async def chat_completions(request: Request):
 
         payload.update(body.model_dump(exclude_unset=True))
 
-        logger.warning(
-            "Effective sampling (%s): temp=%s, top_p=%s, max_tokens=%s",
-            model_name,
-            payload.get("temperature", "<server default>"),
-            payload.get("top_p", "<server default>"),
-            payload.get("max_tokens", "<server default>"),
-        )
-
         if body.stream:
             model_manager.registry.get(model_name).prepare(payload)
             response = ManagedStream(
@@ -485,14 +466,6 @@ async def completions(request: Request):
         payload = body_obj.copy()
 
         payload.update(body.model_dump(exclude_unset=True))
-
-        logger.warning(
-            "Effective completion parameters (%s): temperature=%s, top_p=%s, max_tokens=%s",
-            model_name,
-            payload.get("temperature", "<server default>"),
-            payload.get("top_p", "<server default>"),
-            payload.get("max_tokens", "<server default>"),
-        )
 
         if body.stream:
             model_manager.registry.get(model_name).prepare(payload)

@@ -5,3 +5,4 @@ sessions/*.json
 .env
 config.yaml
 gateway.log
+.dashboard/

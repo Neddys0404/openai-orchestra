@@ -1,0 +1,182 @@
+"""An optional admin-only HTTP listener on the gateway's event loop."""
+
+import asyncio
+import hmac
+import logging
+import os
+import socket
+from contextlib import asynccontextmanager, nullcontext
+from pathlib import Path
+
+import uvicorn
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from .control import Control, Profile
+
+
+class Link(BaseModel):
+    url: str = Field(max_length=4096)
+
+
+class Change(BaseModel):
+    profile: Profile
+    load: bool = False
+
+
+def create_site(control, key):
+    site = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+    @site.middleware("http")
+    async def guard(request: Request, call_next):
+        if request.url.path.startswith("/api/"):
+            header = request.headers.get("authorization", "")
+            if not key or not hmac.compare_digest(
+                header.encode(), ("Bearer " + key).encode()
+            ):
+                return JSONResponse(
+                    {"detail": "Incorrect dashboard key."}, status_code=401
+                )
+        response = await call_next(request)
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'none'; form-action 'self'"
+        )
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+
+    @site.get("/api/state")
+    async def state():
+        snapshot = await asyncio.to_thread(control.snapshot)
+        return dict(
+            **snapshot,
+            health=control.manager.health(),
+            events=list(control.events.rows),
+            jobs=list(control.downloads.jobs.values())[::-1],
+        )
+
+    @site.post("/api/downloads", status_code=202)
+    async def download(link: Link):
+        try:
+            return control.downloads.queue(link.url)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+        except OSError as e:
+            raise HTTPException(
+                409,
+                "Cannot write to models/downloads. Check the mount and permissions.",
+            ) from e
+
+    @site.post("/api/cancel")
+    async def cancel(link: Link):
+        task = control.downloads.tasks.get(link.url)
+        if not task:
+            raise HTTPException(404, "Job is no longer running.")
+        task.cancel()
+        return {"ok": True}
+
+    @site.put("/api/models/{name}")
+    async def update(name: str, change: Change):
+        await control.apply(name, change.profile, change.load)
+        return {"ok": True}
+
+    @site.delete("/api/models/{name}")
+    async def reset(name: str):
+        await control.apply(name, None)
+        return {"ok": True}
+
+    @site.post("/api/models/{name}/stop")
+    async def stop(name: str):
+        async with control.manager._request_lock:
+            if name not in control.original or not await control.manager.unload_model(
+                name
+            ):
+                raise HTTPException(409, "No managed server to unload.")
+        return {"ok": True}
+
+    @site.exception_handler(ValueError)
+    @site.exception_handler(RuntimeError)
+    @site.exception_handler(OSError)
+    async def failure(request, error):
+        message = (
+            "Check file access and free disk space."
+            if isinstance(error, OSError)
+            else str(error)
+        )
+        return JSONResponse({"detail": message}, status_code=409)
+
+    site.mount("/", StaticFiles(directory=Path(__file__).parent / "web", html=True))
+    return site
+
+
+class AdminServer(uvicorn.Server):
+    def capture_signals(self):
+        # The main Uvicorn server owns process signals.
+        return nullcontext()
+
+
+@asynccontextmanager
+async def dashboard(manager):
+    key = os.getenv("ORCHESTRA_DASHBOARD_KEY")
+    if path := os.getenv("ORCHESTRA_DASHBOARD_KEY_FILE"):
+        key = Path(path).read_text().strip()
+    if not key:
+        yield
+        return
+    if len(key) < 16 or key == manager.config["gateway"].get("api_key"):
+        raise RuntimeError("Use a separate dashboard key of at least 16 characters.")
+    root = Path(
+        os.getenv(
+            "ORCHESTRA_MODELS_DIR", Path(__file__).resolve().parents[2] / "models"
+        )
+    )
+    state = Path(
+        os.getenv(
+            "ORCHESTRA_STATE_DIR", Path(__file__).resolve().parents[1] / ".dashboard"
+        )
+    )
+    control = Control(manager, root, state)
+    control.restore()
+    loggers = {
+        logging.getLogger(name): logging.getLogger(name).level
+        for name in ("managers.model_manager", "api.openai")
+    }
+    for logger in loggers:
+        logger.setLevel(logging.INFO)
+        logger.addHandler(control.events)
+    try:
+        with socket.socket() as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind(
+                (
+                    os.getenv("ORCHESTRA_DASHBOARD_HOST", "127.0.0.1"),
+                    int(os.getenv("ORCHESTRA_DASHBOARD_PORT", "8080")),
+                )
+            )
+            server = AdminServer(
+                uvicorn.Config(
+                    create_site(control, key),
+                    lifespan="off",
+                    access_log=False,
+                    log_config=None,
+                    timeout_graceful_shutdown=10,
+                )
+            )
+            task = asyncio.create_task(server.serve(sockets=[sock]))
+            try:
+                while not server.started:
+                    if task.done():
+                        await task
+                        raise RuntimeError("Dashboard failed to start")
+                    await asyncio.sleep(0.02)
+                yield
+            finally:
+                server.should_exit = True
+                await task
+    finally:
+        for logger, level in loggers.items():
+            logger.removeHandler(control.events)
+            logger.setLevel(level)
+        await control.downloads.close()

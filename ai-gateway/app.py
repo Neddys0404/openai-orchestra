@@ -3,9 +3,10 @@ from __future__ import annotations
 import asyncio
 from contextlib import asynccontextmanager, suppress
 
-from fastapi import FastAPI, Depends, Request, HTTPException
+from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import JSONResponse
 
+from dashboard.server import dashboard
 from api.health import router as health_router
 from api.images import image_generator, router as images_router, _cleanup_task
 from api.openai import router as openai_router
@@ -27,7 +28,8 @@ async def lifespan(_: FastAPI):
     task_idle = asyncio.create_task(_idle_monitor())
     task_cleanup = asyncio.create_task(_cleanup_task())
     try:
-        yield
+        async with dashboard(model_manager):
+            yield
     finally:
         task_idle.cancel()
         task_cleanup.cancel()

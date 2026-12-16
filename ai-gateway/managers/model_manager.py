@@ -56,6 +56,14 @@ class ModelManager:
         self.started_at = time.monotonic()
         self._request_lock = asyncio.Lock()
 
+    def replace_model(self, model):
+        """Caller holds admission or is initializing the gateway before serving."""
+        if model.name in self._processes:
+            raise RuntimeError("Cannot replace a model while it is running")
+        self.registry.replace(model)
+        self.models[model.name] = model
+        self.states[model.name] = {"engine": model.engine, "state": "unloaded"}
+
     def validate_configuration(self) -> None:
         gateway_config = self.config.get("gateway", {})
         if gateway_config.get("require_api_key") and not gateway_config.get("api_key"):
@@ -122,6 +130,8 @@ class ModelManager:
         self.requests += 1
 
     def release_request(self, model_name: str | None = None) -> None:
+        if model_name in self.models:
+            logger.info("Released request for %s", model_name)
         if model_name in self.last_used:
             self.last_used[model_name] = time.monotonic()
         if self._request_lock.locked():
@@ -227,6 +237,7 @@ class ModelManager:
 
             await asyncio.wait_for(wait_for_model(), model.startup_timeout)
         except BaseException as exc:
+            logger.warning("Failed to start %s", name)
             info["last_failure"] = (
                 str(exc)
                 if isinstance(exc, RuntimeError)

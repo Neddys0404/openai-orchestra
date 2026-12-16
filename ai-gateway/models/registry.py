@@ -86,5 +86,9 @@ class ModelRegistry:
         except KeyError as error:
             raise ValueError(f"Model '{name}' is not configured.") from error
 
+    def replace(self, model: ModelDefinition) -> None:
+        self.get(model.name)
+        self._models[model.name] = model
+
     def names(self) -> list[str]:
         return list(self._models)

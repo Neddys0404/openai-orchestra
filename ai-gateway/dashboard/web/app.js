@@ -1,0 +1,408 @@
+"use strict";
+const $ = (id) => document.getElementById(id),
+  all = (q) => document.querySelectorAll(q);
+const paths = {
+  grid: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
+  download: "M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5",
+  terminal: "M4 6l6 6-6 6m9 0h7",
+  exit: "M10 4H4v16h6m-1-8h12m-5-5 5 5-5 5",
+  refresh: "M20 10a8 8 0 1 0-1 7M20 4v6h-6",
+  plus: "M12 4v16M4 12h16",
+  box: "M12 2l9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10",
+  pulse: "M2 12h5l3-9 4 18 3-9h5",
+  bars: "M4 20v-8m5 8V4m6 16V9m5 11V6",
+  disk: "M3 14l3-10h12l3 10v6H3zM3 14h18m-14 3h.1m4 0h.1",
+  search: "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6",
+  layers: "M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5",
+  stop: "M6 6h12v12H6z",
+  play: "M6 4v16l14-8z",
+  arrow: "M3 12h18m-6-6 6 6-6 6",
+  check: "M4 12l5 5L20 6",
+};
+function icon(name) {
+  const i = document.createElement("i");
+  i.innerHTML =
+    '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="' +
+    paths[name] +
+    '"/></svg>';
+  return i;
+}
+all("[data-icon]").forEach((i) => i.replaceWith(icon(i.dataset.icon)));
+function el(tag, text, cls) {
+  const e = document.createElement(tag);
+  if (text != null) e.textContent = text;
+  if (cls) e.className = cls;
+  return e;
+}
+const size = (b) =>
+  b >= 1073741824 ? (b / 1073741824).toFixed(1) + " GiB" : (b / 1048576).toFixed(1) + " MiB";
+const filename = (s) => s.split("/").pop();
+let key = "",
+  data,
+  tab = "overview",
+  filter = "",
+  selected = "",
+  paused = false,
+  busy = false,
+  refreshing = false,
+  timer,
+  lastCount,
+  historySamples = [],
+  lastFiles;
+function toast(text) {
+  clearTimeout(timer);
+  $("toast").textContent = text;
+  $("toast").hidden = false;
+  timer = setTimeout(() => ($("toast").hidden = true), 6000);
+}
+async function api(path, method = "GET", body) {
+  const res = await fetch("/api/" + path, {
+    method,
+    headers: { Authorization: "Bearer " + key, "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (res.status === 401) {
+    $("login").hidden = false;
+    $("workspace").hidden = true;
+    key = "";
+    throw Error("Incorrect dashboard key.");
+  }
+  const value = await res.json();
+  if (!res.ok)
+    throw Error(
+      Array.isArray(value.detail)
+        ? value.detail.map((x) => x.loc.at(-1) + ": " + x.msg).join("; ")
+        : value.detail || "Request failed",
+    );
+  return value;
+}
+function show(view) {
+  tab = view;
+  all("[data-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tab === view));
+  $("title").textContent = { overview: "Model dashboard", downloads: "Downloads", logs: "Gateway activity" }[
+    view
+  ];
+  $("overview").hidden = view !== "overview";
+  $("downloads").hidden = view !== "downloads";
+  $("logs").hidden = view === "downloads";
+  $("logs").style.marginTop = view === "logs" ? "0" : "22px";
+  $("logTools").hidden = view !== "logs";
+  $("expand").hidden = view === "logs";
+  renderLog();
+  window.scrollTo(0, 0);
+}
+function renderLog() {
+  if (!data || paused) return;
+  const query = tab === "logs" ? $("find").value.toLowerCase() : "";
+  const rows = data.events
+    .filter((e) => e.message.toLowerCase().includes(query))
+    .slice(tab === "logs" ? -300 : -4)
+    .reverse();
+  $("events").replaceChildren(
+    ...rows.map((e) => {
+      const row = el("div", null, "event");
+      row.append(
+        el("time", new Date(e.time * 1000).toLocaleTimeString([], { hour12: false })),
+        el("span", e.message),
+      );
+      return row;
+    }),
+  );
+  if (!rows.length) $("events").append(el("p", "No matching events.", "empty"));
+}
+function renderJobs() {
+  const n = data.jobs.filter((j) => ["Downloading", "Queued"].includes(j.status)).length;
+  $("pending").hidden = !n;
+  $("pending").textContent = n;
+  if (tab !== "downloads") return;
+  $("jobs").replaceChildren(
+    ...data.jobs.map((j) => {
+      const line = el("div", null, "job"),
+        top = el("div", null, "flex");
+      top.append(el("b", j.name));
+      line.append(
+        top,
+        el(
+          "p",
+          j.status +
+            " · " +
+            size(j.received) +
+            (j.total ? " / " + size(j.total) + " · " + Math.floor((100 * j.received) / j.total) + "%" : "") +
+            (j.error ? " · " + j.error : ""),
+        ),
+      );
+      if (["Queued", "Downloading"].includes(j.status)) {
+        const cancel = el("button", "Cancel", "text");
+        cancel.onclick = async () => {
+          try {
+            await api("cancel", "POST", { url: j.name });
+            await refresh();
+          } catch (e) {
+            toast(e.message);
+          }
+        };
+        top.append(cancel);
+        const progress = el("progress");
+        if (j.total) {
+          progress.max = j.total;
+          progress.value = j.received;
+        }
+        line.append(progress);
+      }
+      return line;
+    }),
+  );
+  if (!data.jobs.length)
+    $("jobs").append(el("p", "No downloads yet. Use Download model to add a file.", "empty"));
+}
+function renderLibrary(force = false) {
+  const term = $("query").value.toLowerCase();
+  const signature = JSON.stringify([data.files, data.slots, filter, selected, term]);
+  if (!force && signature === lastFiles) return;
+  lastFiles = signature;
+  const rows = data.files.filter(
+    (f) => (!filter || f.engine === filter) && f.path.toLowerCase().includes(term),
+  );
+  $("files").replaceChildren(
+    ...rows.map((f) => {
+      const b = el("button", null, "file" + (f.path === selected ? " selected" : ""));
+      b.title = f.path;
+      b.setAttribute("aria-pressed", f.path === selected);
+      const info = el("div");
+      const slots = Object.keys(data.slots).filter((n) => data.slots[n].profile?.path === f.path);
+      info.append(
+        el("b", filename(f.path)),
+        el(
+          "p",
+          [
+            f.engine,
+            ...slots,
+            f.parts > 1 ? f.parts + " parts" : "",
+            f.path.split("/").slice(0, -1).join("/"),
+          ]
+            .filter(Boolean)
+            .join(" · "),
+        ),
+      );
+      const tick = el("span", null, "tick");
+      if (f.path === selected) tick.append(icon("check"));
+      b.append(icon(f.engine === "basalt" ? "layers" : "box"), info, el("span", size(f.size)), tick);
+      b.disabled = busy;
+      b.onclick = () => choose(f.path);
+      return b;
+    }),
+  );
+  if (!rows.length)
+    $("files").append(
+      el(
+        "p",
+        data.files.length
+          ? "No matches. Try a different filter."
+          : "No complete models found. Download a GGUF or Basalt file to get started.",
+        "empty",
+      ),
+    );
+}
+function choose(path) {
+  const current = data.slots[$("slot").value]?.profile;
+  selected = path || current?.path || data.files[0]?.path || "";
+  const file = data.files.find((f) => f.path === selected);
+  const baseline = { context: 8192, layers: 99, gpu: 0, kv: "int8", idle: 600 };
+  const source = current?.path === selected ? current : baseline;
+  for (const field of $("settings").elements) {
+    if (!field.name) continue;
+    if (field.type === "checkbox") field.checked = !!source[field.name];
+    else field.value = source[field.name] ?? "";
+  }
+  $("chosen").textContent = filename(selected) || "Select a model";
+  $("chosen").title = selected;
+  $("engine").textContent = file ? file.engine + " · " + size(file.size) : "File unavailable";
+  all(".basalt").forEach((x) => (x.hidden = file?.engine !== "basalt"));
+  all(".gguf").forEach((x) => (x.hidden = file?.engine === "basalt"));
+  renderLibrary(true);
+  controls();
+}
+function controls() {
+  const name = $("slot").value,
+    slot = data.slots[name],
+    state = data.health.models[name];
+  $("settings").hidden = !slot;
+  $("noSlot").hidden = !!slot;
+  $("reset").disabled = busy || !slot?.custom;
+  for (const field of $("settings").elements) field.disabled = busy;
+  $("stop").disabled = busy || !state?.managed;
+  all(".actions button[value]").forEach(
+    (b) => (b.disabled = busy || !data.files.some((f) => f.path === selected)),
+  );
+  $("notice").textContent = busy
+    ? "Waiting for the gateway… " + (state?.percent != null ? state.percent + "%" : "")
+    : (slot?.custom ? "Dashboard profile" : "YAML profile") +
+      " · " +
+      (state?.state === "unknown" ? "not checked" : state?.state) +
+      ". Saving applies this profile and stops the current server.";
+}
+function renderStats() {
+  const h = data.health,
+    gb = data.disk,
+    gguf = data.files.filter((f) => f.engine === "llama.cpp").length;
+  $("count").textContent = data.files.length;
+  $("formats").textContent = gguf + " GGUF · " + (data.files.length - gguf) + " Basalt";
+  $("running").textContent = h.managed_models.length;
+  $("servers").textContent = h.managed_models.join(", ") || "No active processes";
+  $("requests").textContent = h.requests.toLocaleString();
+  $("uptime").textContent =
+    "Up " + Math.floor(h.uptime_seconds / 3600) + "h " + Math.floor((h.uptime_seconds / 60) % 60) + "m";
+  if (lastCount != null) historySamples.push(Math.max(0, h.requests - lastCount));
+  historySamples = historySamples.slice(-12);
+  lastCount = h.requests;
+  const samples = [...Array(12 - historySamples.length).fill(0), ...historySamples];
+  $("bars").replaceChildren(
+    ...samples.map((v) => {
+      const bar = el("span"),
+        fill = el("em");
+      fill.style.height = (v / Math.max(...samples, 1)) * 100 + "%";
+      bar.append(fill);
+      return bar;
+    }),
+  );
+  const used = Math.round(100 * (1 - gb.free / gb.total));
+  $("used").textContent = used + "%";
+  $("ring").setAttribute("stroke-dasharray", used + " 100");
+  $("space").textContent = size(gb.free);
+  $("capacity").textContent = "Free of " + size(gb.total);
+}
+async function refresh(wait = false) {
+  if (!key) return;
+  if (wait) while (refreshing) await new Promise((resolve) => setTimeout(resolve, 50));
+  if (refreshing) return;
+  refreshing = true;
+  try {
+    const first = !data;
+    data = await api("state");
+    $("login").hidden = true;
+    $("workspace").hidden = false;
+    $("connected").classList.add("online");
+    $("connected").textContent = "Online";
+    if (first) {
+      $("slot").replaceChildren(...Object.keys(data.slots).map((n) => new Option(n, n)));
+      choose();
+      show("overview");
+    }
+    renderStats();
+    renderLibrary();
+    renderLog();
+    renderJobs();
+    controls();
+  } catch (e) {
+    $("connected").textContent = "Offline";
+    $("connected").classList.remove("online");
+    if (!$("login").hidden) $("loginError").textContent = e.message;
+  } finally {
+    refreshing = false;
+  }
+}
+$("signin").onsubmit = async (e) => {
+  e.preventDefault();
+  key = $("key").value.trim();
+  $("key").value = "";
+  $("loginError").textContent = "";
+  await refresh();
+};
+$("logout").onclick = () => location.reload();
+$("refresh").onclick = async () => {
+  await refresh();
+  toast($("connected").textContent === "Online" ? "Library refreshed" : "Connection lost");
+};
+all("[data-tab]").forEach(
+  (b) =>
+    (b.onclick = () => {
+      show(b.dataset.tab);
+      renderJobs();
+    }),
+);
+all("[data-filter]").forEach(
+  (b) =>
+    (b.onclick = () => {
+      filter = b.dataset.filter;
+      all("[data-filter]").forEach((x) => x.classList.toggle("active", x === b));
+      renderLibrary();
+    }),
+);
+$("query").oninput = () => renderLibrary();
+$("slot").onchange = () => choose();
+$("expand").onclick = () => show("logs");
+$("find").oninput = renderLog;
+$("pause").onclick = () => {
+  paused = !paused;
+  $("pause").textContent = paused ? "Resume" : "Pause";
+  renderLog();
+};
+$("add").onclick = () => {
+  $("downloadError").textContent = "";
+  $("modal").showModal();
+  $("url").focus();
+};
+$("close").onclick = () => $("modal").close();
+$("download").onsubmit = async (e) => {
+  e.preventDefault();
+  const button = e.submitter;
+  button.disabled = true;
+  try {
+    await api("downloads", "POST", { url: $("url").value });
+    $("url").value = "";
+    $("modal").close();
+    show("downloads");
+    await refresh();
+  } catch (err) {
+    $("downloadError").textContent = err.message;
+  } finally {
+    button.disabled = false;
+  }
+};
+async function change(action) {
+  if (busy) return;
+  const name = $("slot").value;
+  if (action === "reset" && !confirm("Unload " + name + " and restore its original YAML settings?")) return;
+  const profile = { path: selected };
+  for (const f of $("settings").elements)
+    if (f.name)
+      profile[f.name] =
+        f.type === "checkbox"
+          ? f.checked
+          : f.name === "kv"
+            ? f.value
+            : f.value === ""
+              ? null
+              : Number(f.value);
+  busy = true;
+  controls();
+  renderLibrary(true);
+  try {
+    const path = "models/" + encodeURIComponent(name);
+    if (action === "reset") await api(path, "DELETE");
+    else if (action === "stop") await api(path + "/stop", "POST");
+    else await api(path, "PUT", { profile, load: action === "load" });
+    await refresh(true);
+    if (action === "reset") choose();
+    toast(
+      name +
+        " · " +
+        { reset: "YAML restored", save: "Settings saved", load: "Model ready", stop: "Server unloaded" }[
+          action
+        ],
+    );
+  } catch (e) {
+    toast(e.message);
+  } finally {
+    busy = false;
+    controls();
+    renderLibrary(true);
+  }
+}
+$("settings").onsubmit = (e) => {
+  e.preventDefault();
+  change(e.submitter.value);
+};
+$("reset").onclick = () => change("reset");
+$("stop").onclick = () => change("stop");
+setInterval(refresh, 2000);

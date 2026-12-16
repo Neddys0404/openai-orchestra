@@ -1,0 +1,27 @@
+services:
+  ai-gateway:
+    init: true
+    stop_grace_period: 120s
+    ports:
+      - "${ORCHESTRA_ADMIN_BIND:-127.0.0.1}:8080:8088"
+    environment:
+      HF_TOKEN: ${HF_TOKEN:-}
+      ORCHESTRA_DASHBOARD_HOST: 0.0.0.0
+      ORCHESTRA_DASHBOARD_PORT: "8088"
+      ORCHESTRA_DASHBOARD_KEY_FILE: /run/secrets/dashboard_key
+      ORCHESTRA_MODELS_DIR: /models
+      ORCHESTRA_STATE_DIR: /app/.dashboard
+    secrets:
+      - dashboard_key
+    volumes:
+      - ./models/downloads:/models/downloads
+      - dashboard_state:/app/.dashboard
+      - gateway_sessions:/app/sessions
+      - gateway_images:/app/ImageGen
+secrets:
+  dashboard_key:
+    file: ./.dashboard-key
+volumes:
+  dashboard_state:
+  gateway_sessions:
+  gateway_images:

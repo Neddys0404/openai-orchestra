@@ -9,3 +9,7 @@ ai-gateway/config.yaml
 ai-gateway/logs
 ai-gateway/sessions
 ai-gateway/ImageGen
+
+ai-gateway/.dashboard
+.dashboard-key
+**/.ruff_cache

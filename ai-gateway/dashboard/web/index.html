@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Orchestra · Model dashboard</title>
+    <link rel="icon" href="/mark.svg" />
+    <link rel="stylesheet" href="/style.css" />
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <div id="login">
+      <form class="card" id="signin">
+        <img width="60" height="60" src="/mark.svg" alt="" />
+        <h1>Orchestra</h1>
+        <p>Sign in to your model dashboard</p>
+        <label
+          >Dashboard key<input
+            type="password"
+            id="key"
+            required
+            autocomplete="current-password"
+            placeholder="Enter your private key"
+        /></label>
+        <button class="primary">Connect to gateway <i data-icon="arrow"></i></button>
+        <p role="alert" id="loginError"></p>
+      </form>
+    </div>
+    <div id="workspace" hidden>
+      <header>
+        <div class="wrap flex">
+          <div class="brand"><img src="/mark.svg" alt="" />Orchestra</div>
+          <nav>
+            <button class="active" data-tab="overview"><i data-icon="grid"></i>Overview</button>
+            <button data-tab="downloads">
+              <i data-icon="download"></i>Downloads <span id="pending" hidden></span>
+            </button>
+            <button data-tab="logs"><i data-icon="terminal"></i>Logs</button>
+          </nav>
+          <div class="flex">
+            <span id="connected" class="pill">Connecting</span
+            ><button id="logout" class="icon" title="Sign out" aria-label="Sign out">
+              <i data-icon="exit"></i>
+            </button>
+          </div>
+        </div>
+      </header>
+      <main class="wrap">
+        <div class="title flex">
+          <div>
+            <small id="kicker">INFERENCE GATEWAY</small>
+            <h1 id="title">Model dashboard</h1>
+          </div>
+          <div class="flex">
+            <button class="icon" id="refresh" title="Refresh" aria-label="Refresh">
+              <i data-icon="refresh"></i>
+            </button>
+            <button class="primary" id="add"><i data-icon="plus"></i>Download model</button>
+          </div>
+        </div>
+        <section id="overview">
+          <div id="stats">
+            <article class="card">
+              <label><i data-icon="box"></i>Model library</label><strong id="count">—</strong>
+              <p id="formats"></p>
+            </article>
+            <article class="card">
+              <label><i data-icon="pulse"></i>Managed servers</label><strong id="running">—</strong>
+              <p id="servers"></p>
+            </article>
+            <article class="card">
+              <label><i data-icon="bars"></i>Requests</label><strong id="requests">—</strong>
+              <p id="uptime"></p>
+              <div id="bars" title="Requests per two-second sample since opening"></div>
+            </article>
+            <article class="card">
+              <label><i data-icon="disk"></i>Disk space</label><strong id="space">—</strong>
+              <p id="capacity"></p>
+              <div id="gauge">
+                <svg viewBox="0 0 80 80">
+                  <defs>
+                    <linearGradient id="heat" x1="0" y1="0" x2="1" y2="1">
+                      <stop stop-color="#ff8b15" />
+                      <stop offset=".53" stop-color="#ff3038" />
+                      <stop offset="1" stop-color="#db0051" />
+                    </linearGradient>
+                  </defs>
+                  <circle cx="40" cy="40" r="33" />
+                  <circle id="ring" cx="40" cy="40" r="33" pathLength="100" /></svg
+                ><b id="used"></b>
+              </div>
+            </article>
+          </div>
+          <div class="columns">
+            <article class="card library">
+              <div class="flex">
+                <h2>Model library</h2>
+                <div class="filters">
+                  <button class="active" data-filter="">All</button
+                  ><button data-filter="llama.cpp">GGUF</button><button data-filter="basalt">Basalt</button>
+                </div>
+              </div>
+              <div class="search">
+                <i data-icon="search"></i
+                ><input
+                  type="search"
+                  id="query"
+                  placeholder="Search files or folders"
+                  aria-label="Search files or folders"
+                />
+              </div>
+              <div id="files"></div>
+            </article>
+            <article class="card setup">
+              <div class="flex">
+                <h2>Launch settings</h2>
+                <button id="reset" class="text">Restore YAML</button>
+              </div>
+              <p id="noSlot" hidden>
+                Configure a managed, nonpersistent local answer model in config.yaml to enable switching.
+              </p>
+              <form id="settings">
+                <label class="row">API model ID<select id="slot"></select></label>
+                <div class="chosen">
+                  <i data-icon="layers"></i>
+                  <div>
+                    <b id="chosen"></b>
+                    <p id="engine"></p>
+                  </div>
+                </div>
+                <div class="fields">
+                  <label
+                    >Context tokens<input name="context" type="number" min="128" max="1048576" required
+                  /></label>
+                  <label
+                    >Idle timeout (s)<input name="idle" type="number" min="0" max="604800" required
+                  /></label>
+                  <label class="gguf"
+                    >GPU layers<input name="layers" type="number" min="0" max="999" required
+                  /></label>
+                  <label class="gguf"
+                    >CPU threads<input name="threads" type="number" min="1" max="1024" placeholder="Auto"
+                  /></label>
+                  <label class="basalt"
+                    >GPU device<input name="gpu" type="number" min="0" max="63" required
+                  /></label>
+                  <label class="basalt"
+                    >KV cache<select name="kv">
+                      <option>int8</option>
+                      <option>fp16</option>
+                      <option>nvfp4</option>
+                      <option>fp8</option>
+                      <option>k8v4</option>
+                      <option>k8v5</option>
+                    </select></label
+                  >
+                </div>
+                <details>
+                  <summary>Advanced parameters</summary>
+                  <div class="fields">
+                    <label
+                      >Temperature<input
+                        name="temperature"
+                        type="number"
+                        min="0"
+                        max="5"
+                        step="any"
+                        placeholder="Default"
+                    /></label>
+                    <label
+                      >Top P<input
+                        name="top_p"
+                        type="number"
+                        min="0.00001"
+                        max="1"
+                        step="any"
+                        placeholder="Default"
+                    /></label>
+                    <label
+                      >Top K<input name="top_k" type="number" min="0" max="10000" placeholder="Default"
+                    /></label>
+                    <label class="gguf"
+                      >Batch size<input name="batch" type="number" min="1" max="65536" placeholder="Auto"
+                    /></label>
+                    <label class="check">Vision<input name="vision" type="checkbox" /></label>
+                  </div>
+                </details>
+                <p id="notice"></p>
+                <div class="flex actions">
+                  <button
+                    type="button"
+                    id="stop"
+                    class="icon"
+                    title="Unload server"
+                    aria-label="Unload server"
+                  >
+                    <i data-icon="stop"></i></button
+                  ><button value="save">Save</button
+                  ><button class="primary" value="load"><i data-icon="play"></i>Save &amp; load</button>
+                </div>
+              </form>
+            </article>
+          </div>
+        </section>
+        <article id="downloads" class="card" hidden>
+          <div class="flex">
+            <h2>Transfer queue</h2>
+            <span class="pill">Server-side</span>
+          </div>
+          <p>Transfers continue after you close this page. Keep the gateway running.</p>
+          <div id="jobs"></div>
+        </article>
+        <article class="card" id="logs">
+          <div class="flex">
+            <h2>Gateway log</h2>
+            <button class="text" id="expand">View all <i data-icon="arrow"></i></button>
+            <div class="flex" id="logTools" hidden>
+              <input type="search" id="find" aria-label="Filter logs" placeholder="Filter events" /><button
+                id="pause"
+              >
+                Pause
+              </button>
+            </div>
+          </div>
+          <div id="events"></div>
+        </article>
+      </main>
+    </div>
+    <dialog id="modal">
+      <form id="download">
+        <div class="flex">
+          <h2>Download model</h2>
+          <button type="button" class="icon" id="close" aria-label="Close"><i data-icon="plus"></i></button>
+        </div>
+        <p>Paste a Hugging Face file link. For split GGUF models, add each shard separately.</p>
+        <label
+          >Hugging Face URL<input
+            type="url"
+            required
+            id="url"
+            placeholder="https://huggingface.co/owner/repo/resolve/main/model.gguf"
+        /></label>
+        <p>GGUF or Basalt · Saved in models/downloads</p>
+        <button class="primary"><i data-icon="download"></i>Start download</button>
+        <p role="alert" id="downloadError"></p>
+      </form>
+    </dialog>
+    <div id="toast" hidden role="status"></div>
+  </body>
+</html>
