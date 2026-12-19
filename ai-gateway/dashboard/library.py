@@ -78,13 +78,22 @@ def source(link):
     )
 
 
+def inherit_owner(path):
+    # Docker runs as root. Give the host library owner access to new private files.
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        parent = path.parent.stat()
+        os.chown(path, parent.st_uid, parent.st_gid, follow_symlinks=False)
+
+
 def checked_directory(root, relative):
     folder = root
     for part in ("downloads", *relative.parent.parts):
         folder = folder / part
         if folder.is_symlink():
             raise ValueError("Download paths cannot contain symbolic links.")
-        folder.mkdir(exist_ok=True)
+        if not folder.exists():
+            folder.mkdir(exist_ok=True)
+            inherit_owner(folder)
     return folder / relative.name
 
 
@@ -208,6 +217,7 @@ class Downloads:
                         and digest.hexdigest() != expected
                     ):
                         raise ValueError("Download checksum mismatch.")
+                    inherit_owner(tmp)
                     os.link(tmp, dest)
                     return
                 finally:

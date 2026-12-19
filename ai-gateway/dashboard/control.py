@@ -1,4 +1,4 @@
-"""Runtime overrides for managed answer models. The YAML is always the reset point."""
+"""Dashboard management of local model definitions and launch settings."""
 
 import asyncio
 import json
@@ -10,6 +10,7 @@ import shutil
 import socket
 import time
 from collections import deque
+from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 from typing import Literal
@@ -18,10 +19,11 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field
 
 from managers.router_manager import AutoCompact, settings, text_models
-from models.registry import ModelDefinition
+from models.registry import ModelDefinition, ModelRegistry
 
+from .config import document, save
 from .library import Downloads, catalog
-from .settings import ImageSettings, write_json
+from .settings import ImageParameters, ImageSettings
 
 
 def command_args(model):
@@ -92,9 +94,7 @@ class Control:
             k: m
             for k, m in manager.models.items()
             if "/" not in k
-            and k != "classifier"
             and (m.start_command or m.basalt)
-            and k != manager.config["gateway"].get("classifier_model")
             and urlsplit(m.endpoint).hostname in ("localhost", "127.0.0.1")
             and urlsplit(m.endpoint).port
         }
@@ -103,63 +103,162 @@ class Control:
 
     def update_auto(self, params):
         names = text_models(self.manager)
-        if params.execution_model_id not in names or params.compaction_model_id not in names:
+        if (
+            params.execution_model_id not in names
+            or params.compaction_model_id not in names
+        ):
             raise ValueError("Select registered text models.")
         values = params.model_dump()
-        write_json(self.auto_path, values)
-        self.manager.config["auto_compact"] = values
+        data = document(self.manager)
+        data["auto_compact"] = values
+        save(self.manager, data)
         self.events.add("Saved Auto Compact settings")
 
     def restore(self):
-        if self.auto_path.exists():
-            try:
-                params = AutoCompact.model_validate_json(self.auto_path.read_text())
-                self.manager.config["auto_compact"] = params.model_dump()
-            except (ValueError, OSError):
-                self.events.add("Invalid saved Auto Compact settings. Using YAML.")
-        try:
-            self.images.restore()
-        except (ValueError, OSError):
-            self.events.add("Invalid saved image settings. Using YAML.")
-        if not self.path.exists():
+        data = document(self.manager)
+        state = data.get("dashboard_state", {})
+        if state.get("version") == 1:
+            self.created = set(state.get("created", []))
+            baselines = state.get("originals", {})
+            for name, spec in baselines.items():
+                if name in self.original:
+                    self.original[name] = ModelRegistry(
+                        {name: spec}, self.manager.request_timeout
+                    ).get(name)
+            for name in self.created | baselines.keys():
+                if name in self.original:
+                    profile = self.initial(name, self.manager.models[name])
+                    if profile:
+                        self.saved[name] = profile
             return
-        try:
-            data = json.loads(self.path.read_text())
-            if not isinstance(data, dict):
-                raise ValueError
-        except (ValueError, OSError):
-            self.events.add("Could not read saved settings. Using YAML.")
+        if not any(p.exists() for p in (self.auto_path, self.images.path, self.path)):
             return
+        if self.auto_path.exists() and "auto_compact" not in data:
+            data["auto_compact"] = AutoCompact.model_validate_json(
+                self.auto_path.read_text()
+            ).model_dump()
+        if self.images.path.exists() and self.images.config.get("enabled"):
+            params = ImageParameters.model_validate_json(self.images.path.read_text())
+            self.images.stage(data, params.model_dump(exclude_unset=True))
         files = catalog(self.root)
-        for name, item in data.items():
-            try:
+        if self.path.exists():
+            for name, item in json.loads(self.path.read_text()).items():
                 if isinstance(item, dict) and item.get("created") is True:
-                    profile = Profile.model_validate(item.get("profile"))
-                    self._register(name, profile, files)
+                    self._register(
+                        name, Profile.model_validate(item.get("profile")), files
+                    )
                 elif name in self.original:
                     profile = Profile.model_validate(item)
                     self.manager.replace_model(self.definition(name, profile, files))
                     self.saved[name] = profile.model_dump()
-            except (ValueError, OSError):
-                self.events.add("Skipped unavailable profile for " + name)
+                else:
+                    continue
+                self.stage_model(data, name, self.manager.models[name])
+        data.setdefault("dashboard_state", {})["version"] = 1
+        save(self.manager, data)
+        self.events.add("Migrated dashboard settings to config.yaml")
 
-    def _persist(self):
-        write_json(
-            self.path,
-            {
-                k: {"created": True, "profile": v} if k in self.created else v
-                for k, v in self.saved.items()
-            },
+    def stage_model(self, data, name, model):
+        specs = data.setdefault("models", {})
+        state = data.setdefault("dashboard_state", {})
+        originals = state.setdefault("originals", {})
+        state["created"] = sorted(self.created)
+        if name not in self.created:
+            originals.setdefault(name, deepcopy(specs[name]))
+        spec = specs.setdefault(name, {})
+        spec.update(
+            engine=model.engine,
+            endpoint=model.endpoint,
+            defaults=model.defaults,
+            persistent=model.persistent,
+            idle_timeout_seconds=model.idle_timeout_seconds,
+            reserves_gpu=model.reserves_gpu,
+            health_path=model.health_path,
         )
+        spec.pop("basalt", None)
+        spec.pop("start_command", None)
+        if model.basalt:
+            spec["basalt"] = model.basalt
+            spec.pop("cpu_only", None)
+        else:
+            spec["start_command"] = model.start_command
+            spec["cpu_only"] = self.saved[name]["layers"] == 0
 
-    def _register(self, name, profile, files):
+    def _persist(self, name):
+        data = document(self.manager)
+        state = data.setdefault("dashboard_state", {})
+        state["version"] = 1
+        if name in self.saved:
+            self.stage_model(data, name, self.manager.models[name])
+        elif name in self.created:
+            data["models"].pop(name)
+            state["created"] = sorted(self.created - {name})
+        else:
+            data["models"][name] = state["originals"].pop(name)
+        save(self.manager, data)
+
+    @staticmethod
+    def references(data, name):
+        for section, fields in {
+            "auto_compact": ("compaction_model_id", "execution_model_id"),
+            "gateway": ("classifier_model",),
+            "prompt_refiner": ("model",),
+            "image_generation": ("detection_model_id",),
+        }.items():
+            for field in fields:
+                if data.get(section, {}).get(field) == name:
+                    yield data[section], field
+        for route in data.get("routes", {}).values():
+            if route.get("model") == name:
+                yield route, "model"
+        baseline = data.get("dashboard_state", {}).get("image_original", {})
+        if baseline.get("detection_model_id") == name:
+            yield baseline, "detection_model_id"
+
+    async def rename(self, name, new):
+        m = self.manager
+        async with m._request_lock:
+            if name not in self.original:
+                raise ValueError("Unknown managed model.")
+            self.validate_name(new)
+            data = document(m)
+            data["models"][new] = data["models"].pop(name)
+            for section, field in self.references(data, name):
+                section[field] = new
+            state = data.get("dashboard_state", {})
+            if name in state.get("originals", {}):
+                state["originals"][new] = state["originals"].pop(name)
+            if name in self.created:
+                state["created"] = sorted((self.created - {name}) | {new})
+
+            def renamed(model):
+                return replace(
+                    model,
+                    name=new,
+                    upstream_model=model.upstream_model
+                    if "upstream_model" in data["models"][new]
+                    else new,
+                )
+
+            current = renamed(m.models[name])
+            await m.unload_model(name)
+            save(m, data)
+            m.remove_model(name)
+            m.add_model(current)
+            self.original[new] = renamed(self.original.pop(name))
+            if name in self.saved:
+                self.saved[new] = self.saved.pop(name)
+            if name in self.created:
+                self.created.remove(name)
+                self.created.add(new)
+            self.events.add(f"Renamed {name} to {new}")
+
+    def validate_name(self, name):
         m = self.manager
         image = m.config.get("image_generation", {})
         reserved = {
             "auto",
             "gateway",
-            "classifier",
-            m.config["gateway"].get("classifier_model", "chat"),
             image.get("model"),
             *image.get("aliases", []),
             *m.config.get("routes", {}),
@@ -172,6 +271,10 @@ class Control:
             raise ValueError(
                 "Use a unique model ID (1–64 letters, digits, dots, underscores or hyphens)."
             )
+
+    def _register(self, name, profile, files):
+        self.validate_name(name)
+        m = self.manager
         used = {urlsplit(model.endpoint).port for model in m.models.values()}
         for port in range(18100, 18200):
             if port in used:
@@ -203,8 +306,8 @@ class Control:
         async with self.manager._request_lock:
             self._register(name, profile, await asyncio.to_thread(catalog, self.root))
             try:
-                self._persist()
-            except OSError:
+                self._persist(name)
+            except (ValueError, OSError):
                 self.manager.remove_model(name)
                 del self.original[name], self.saved[name]
                 self.created.remove(name)
@@ -336,13 +439,19 @@ class Control:
         async with m._request_lock:
             if name not in self.original:
                 raise ValueError("Unknown managed model.")
+            if profile is None and name not in self.saved:
+                return
             old = m.models[name]
             if profile is None and name in self.created:
+                if list(self.references(document(m), name)):
+                    raise ValueError(
+                        "Change references to this model before removing it."
+                    )
                 await m.unload_model(name)
                 prior = self.saved.pop(name)
                 try:
-                    self._persist()
-                except OSError:
+                    self._persist(name)
+                except (ValueError, OSError):
                     self.saved[name] = prior
                     raise
                 m.remove_model(name)
@@ -371,7 +480,7 @@ class Control:
                 if load:
                     await m.ensure_ready(name)
                 self.saved = updated
-                self._persist()
+                self._persist(name)
             except BaseException:
                 self.saved = previous
                 await m.unload_model(name)
@@ -382,8 +491,8 @@ class Control:
                 ("Saved settings for " if profile else "Restored YAML for ") + name
             )
 
-    def initial(self, name):
-        model = self.original[name]
+    def initial(self, name, model=None):
+        model = model or self.original[name]
         if model.engine == "basalt":
             cfg = model.basalt
             path = cfg.get("model_path", "")
@@ -412,6 +521,9 @@ class Control:
                 top_p=arg("--top-p"),
                 top_k=arg("--top-k"),
             )
+        for key in ("temperature", "top_k", "top_p"):
+            if key in model.defaults:
+                values[key] = model.defaults[key]
         try:
             rel = Path(path).expanduser().resolve().relative_to(self.root)
             return Profile(

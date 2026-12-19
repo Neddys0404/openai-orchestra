@@ -26,9 +26,9 @@ class ModelManager:
 
     def __init__(self, config_path: str | Path | None = None):
         config_path = Path(config_path or Path(__file__).parents[1] / "config.yaml")
-        self.config: dict[str, Any] = (
-            yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
-        )
+        self.config_path = config_path.resolve()
+        self.config_source = self.config_path.read_text(encoding="utf-8")
+        self.config: dict[str, Any] = yaml.safe_load(self.config_source) or {}
         gateway_config = self.config.setdefault("gateway", {})
         api_key_env = gateway_config.get("api_key_env")
         if api_key_env and not gateway_config.get("api_key"):
@@ -169,7 +169,8 @@ class ModelManager:
                         raise RuntimeError("Endpoint reserved by persistent model")
                     await self.unload_model(name)
             if (
-                model_name not in self.config.get("models", {})
+                (model_name not in self.config.get("models", {})
+                 or model_name in self.config.get("dashboard_state", {}).get("created", []))
                 and model_name not in self._processes
             ):
                 # A loopback port chosen for a new ID may have been claimed since registration.

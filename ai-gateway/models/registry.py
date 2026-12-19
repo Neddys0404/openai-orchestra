@@ -77,6 +77,7 @@ class ModelRegistry:
                 start_command=spec.get("start_command"),
                 startup_timeout=float(spec.get("startup_timeout", 300)),
                 persistent=bool(spec.get("persistent", False)),
+                reserves_gpu=bool(spec.get("reserves_gpu", False)),
             )
             for name, spec in raw_models.items()
         }

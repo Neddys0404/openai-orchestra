@@ -2,6 +2,8 @@
 const $ = (id) => document.getElementById(id),
   all = (q) => document.querySelectorAll(q);
 const paths = {
+  image: "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM3 17l5-5 4 4 5-6 4 5M9 8a1 1 0 1 1-2 0 1 1 0 1 1 2 0",
+  key: "M14 13a6 6 0 1 0-3-3L3 18v3h4v-3h3v-2zM17 7h.01",
   tune: "M3 7h4m4 0h10M3 17h10m4 0h4M7 4h4v6H7zM13 14h4v6h-4z",
   grid: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
   download: "M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5",
@@ -245,9 +247,9 @@ function controls() {
     slot = data.slots[name],
     state = data.health.models[name];
   $("settings").hidden = !slot;
-  $("slot").disabled = busy || !slot;
+  $("renameModel").disabled = $("slot").disabled = busy || !slot;
   $("newModel").disabled = busy || !data.files.some((f) => f.path === selected);
-  $("reset").textContent = slot?.created ? "Remove ID" : "Restore YAML";
+  $("reset").textContent = slot?.created ? "Remove ID" : "Restore original";
   const pinned = $("settings").elements.persistent.checked;
   $("pinNote").hidden = !pinned;
   $("settings").elements.idle.readOnly = pinned;
@@ -416,7 +418,7 @@ async function change(action) {
       name +
         " · " +
         {
-          reset: removing ? "ID removed" : "YAML restored",
+          reset: removing ? "ID removed" : "Original restored",
           save: "Settings saved",
           load: "Model ready",
           stop: "Server unloaded",
@@ -453,10 +455,17 @@ function currentProfile() {
   return profile;
 }
 $("settings").elements.persistent.onchange = controls;
-$("newModel").onclick = () => {
-  if (!$("settings").reportValidity()) return;
-  $("createFile").textContent = selected;
-  $("newName").value = "";
+let renameFrom = "";
+$("renameModel").onclick = () => openIdDialog($("slot").value);
+$("newModel").onclick = () => openIdDialog("");
+function openIdDialog(prior) {
+  if (!prior && !$("settings").reportValidity()) return;
+  renameFrom = prior;
+  $("idTitle").textContent = prior ? "Rename model ID" : "Add model ID";
+  $("idSubmit").textContent = prior ? "Rename ID" : "Create ID";
+  $("idHint").hidden = !!prior;
+  $("createFile").textContent = prior ? "Unload " + prior + " and update its configuration references. Clients using the old ID may need updating." : selected;
+  $("newName").value = prior;
   $("createError").textContent = "";
   $("createDialog").showModal();
 };
@@ -466,20 +475,34 @@ $("createForm").onsubmit = async (e) => {
   const name = $("newName").value;
   e.submitter.disabled = true;
   try {
-    await api("models/" + encodeURIComponent(name), "POST", currentProfile());
+    if (renameFrom) await api("models/" + encodeURIComponent(renameFrom) + "/rename", "POST", {name});
+    else await api("models/" + encodeURIComponent(name), "POST", currentProfile());
     $("createDialog").close();
     await refresh(true);
     $("slot").value = name;
     choose();
-    toast("Added " + name + " to /v1/models");
+    toast(renameFrom ? "Renamed " + renameFrom + " to " + name : "Added " + name + " to /v1/models");
   } catch (error) {
     $("createError").textContent = error.message;
   } finally {
     e.submitter.disabled = false;
   }
 };
+function settingStatus(id, enabled) {
+  $(id).textContent = enabled ? "Enabled" : "Disabled";
+  $(id).classList.toggle("enabled", !!enabled);
+}
+function compactSummary() {
+  const cfg = data.auto_compact;
+  settingStatus("compactStatus", cfg.enabled);
+  $("compactRoute").textContent = cfg.enabled
+    ? cfg.compaction_model_id + " → " + cfg.execution_model_id
+    : "Execution model · " + cfg.execution_model_id;
+}
 function fillSettings() {
+  compactSummary();
   $("keySource").textContent = data.key_rotated ? "Rotated" : "Configured";
+  fillImageSettings();
   const options = () => data.text_models.map((name) => new Option(name, name));
   for (const field of $("compact").elements) {
     if (!field.name) continue;
@@ -488,15 +511,29 @@ function fillSettings() {
     if (field.type === "checkbox") field.checked = value;
     else field.value = value;
   }
+}
+function syncImageControls() {
+  const fields = $("images").elements;
+  const off = !fields.universal.checked;
+  fields.max_images.disabled = off;
+  fields.intent_detection.disabled = off;
+  fields.detection_model_id.disabled = off || !fields.intent_detection.checked;
+  fields.model_initiated.disabled = off;
+  fields.invocation_mode.disabled = fields.system_prompt.disabled = off || !fields.model_initiated.checked;
+  // The direct Images API still uses the runtime and sampling settings.
+}
+$("images").addEventListener("change", syncImageControls);
+function fillImageSettings() {
   const image = data.image;
   $("images").hidden = !image;
-  $("imageName").textContent = image?.model || "Disabled";
+  settingStatus("imageStatus", image?.params.universal);
+  $("imageName").textContent = image?.model || "No image runtime configured";
   $("imageInfo").textContent = image
     ? "Applies to the next image job, including requests routed from chat."
     : "Enable image_generation in config.yaml to edit this runtime.";
   if (!image) return;
   $("imageModel").replaceChildren(new Option(image.model, image.model));
-  $("images").elements.detection_model_id.replaceChildren(new Option("Local rules", ""), ...options());
+  $("images").elements.detection_model_id.replaceChildren(new Option("Local rules", ""), ...data.text_models.map((name) => new Option(name, name)));
   $("resetImage").disabled = !image.custom;
   $("images").elements.sampling_method.replaceChildren(...image.samplers.map((v) => new Option(v, v)));
   for (const field of $("images").elements) {
@@ -505,6 +542,7 @@ function fillSettings() {
     if (field.type === "checkbox") field.checked = value;
     else field.value = Array.isArray(value) ? value.join(", ") : (value ?? "");
   }
+  syncImageControls();
 }
 function formValues(form) {
   const values = {};
@@ -530,20 +568,21 @@ $("compact").onsubmit = async (event) => {
   try {
     await api("auto-compact", "PUT", formValues($("compact")));
     await refresh(true);
+    compactSummary();
     toast("Saved Auto Compact settings");
   } catch (error) {
     toast(error.message);
   }
 };
 async function saveImage(reset) {
-  if (reset && !confirm("Restore image settings from config.yaml?")) return;
+  if (reset && !confirm("Restore the original image settings?")) return;
   const values = formValues($("images"));
   const submit = $("images").querySelector(".primary");
   submit.disabled = $("resetImage").disabled = true;
   try {
     await api("images", reset ? "DELETE" : "PUT", reset ? undefined : values);
     await refresh(true);
-    fillSettings();
+    fillImageSettings();
     toast(reset ? "Restored image settings" : "Saved image settings");
   } catch (error) {
     toast(error.message);

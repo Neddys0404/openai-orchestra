@@ -187,7 +187,7 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_stream(self):
         self.config["models"]["big"]["supports_tools"] = False
-        self.infer.side_effect = [answer("page" + BLOCK), answer("done")]
+        self.infer.side_effect = [answer(BLOCK), answer("done")]
         r = await self.post("Build a website", stream=True)
         self.assertNotIn("generate_image", r.text)
         self.assertIn(URL, r.text)
@@ -304,3 +304,229 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
             [x.args[1]["model"] for x in self.infer.await_args_list], ["small", "big"]
         )
         self.assertEqual(self.body["messages"][-1]["content"], "Test alpha")
+
+    async def test_image_only_routes_and_switches(self):
+        self.images.update(model_initiated=False)
+        for model, text in [
+            ("auto", "Generate an image of a futuristic city."),
+            ("big", "Draw a medieval fantasy castle."),
+        ]:
+            r = await self.post(text, model)
+            self.assertIn(URL, r.text)
+        self.infer.assert_not_awaited()
+        self.assertEqual(self.paint.await_count, 2)
+        await self.post("Build a site")
+        self.assertNotIn("tools", self.body)
+        self.assertEqual(len(self.body["messages"]), 1)
+
+    async def test_text_only(self):
+        for text in (
+            "Write me a prompt for FLUX.2.",
+            "Explain how image generation works.",
+            "Write Python code that generates an image.",
+            "What is the difference between FLUX and Stable Diffusion?",
+        ):
+            with self.subTest(text=text):
+                r = await self.post(text)
+                self.assertEqual(r.status_code, 200)
+                self.assertNotIn("tools", self.body)
+                self.assertEqual(
+                    self.body["messages"], [{"role": "user", "content": text}]
+                )
+        self.paint.assert_not_awaited()
+
+    async def test_invocation_without_detection(self):
+        self.images.update(
+            intent_detection=False, system_prompt="Image helper instructions"
+        )
+        self.infer.return_value = answer(None, tool_calls=[call(prompt="Blue towers")])
+        r = await self.post("Generate an image of a futuristic city.", stream=True)
+        self.assertIn(URL, r.text)
+        self.assertNotIn("generate_image", r.text)
+        self.infer.assert_awaited_once()
+        self.assertIn(self.images["system_prompt"], self.body["messages"][0]["content"])
+        self.assertEqual(self.body["tools"][-1]["function"]["name"], "generate_image")
+        self.paint.assert_awaited_once()
+
+    async def test_mixed_explanation(self):
+        self.images["system_prompt"] = "Custom invocation prompt"
+        self.infer.side_effect = [
+            answer(None, tool_calls=[call(prompt="Green glass")]),
+            answer("Green glass reflects the canopy."),
+        ]
+        r = await self.post("Generate a reference image and explain the design.")
+        self.assertIn(URL, r.text)
+        self.assertIn("canopy", r.text)
+        self.assertNotIn(self.images["system_prompt"], str(self.body))
+        self.paint.assert_awaited_once()
+
+    async def test_quoted_blocks_are_inert(self):
+        self.images.update(invocation_mode="structured")
+        for text in [
+            '"' + BLOCK + '"',
+            "```xml\n" + BLOCK + "\n```",
+            "> " + BLOCK,
+            "An example follows.\n" + BLOCK,
+        ]:
+            self.infer.return_value = answer(text)
+            r = await self.post("Help with my task", stream=True)
+            self.assertNotIn("generate_image", r.text)
+            self.assertNotIn("lighthouse", r.text)
+        self.paint.assert_not_awaited()
+        self.assertEqual(self.infer.await_count, 4)
+
+    async def test_history_and_hot_update(self):
+        self.images.update(
+            system_prompt="Invoke for artwork", detection_model_id="small"
+        )
+        messages = [
+            dict(role="system", content="Keep the original"),
+            dict(role="developer", content="Preserve colors"),
+            dict(role="user", content="A purple ship"),
+            dict(role="assistant", content="OK"),
+            dict(role="user", content="Draw it."),
+        ]
+        for prompt in ("Invoke for artwork", "New invocation instructions"):
+            self.images["system_prompt"] = prompt
+            await self.post("", messages=messages)
+            self.assertEqual(self.body["messages"][1:], messages[1:])
+            self.assertIn("Keep the original", self.body["messages"][0]["content"])
+            self.assertEqual(str(self.body).count(prompt), 1)
+        self.assertEqual(self.infer.await_count, 2)
+        self.assertNotIn("Invoke for artwork", str(self.body))
+
+    async def test_adapter_boundaries(self):
+        from llm.client import UpstreamClient
+        from api import images
+        from tools.image_tools import ImageGenerator
+        from pathlib import Path
+        import tempfile
+
+        self.auto.update(system_prompt="Compact instructions only")
+        self.images.update(
+            system_prompt="Invocation instructions only",
+            detection_model_id="small",
+            debug_logging=True,
+        )
+        self.config["models"]["detector"] = {"endpoint": "http://local"}
+        self.images["detection_model_id"] = "detector"
+        text = "A detailed reference image of a purple ship"
+        compact = "Reference image of a purple ship"
+        for engine in ("basalt", "llama.cpp", "remote"):
+            self.config["models"]["big"].update(
+                engine=engine, upstream_model="answer-model"
+            )
+            registry = ModelRegistry(self.config["models"])
+            outgoing = []
+            replies = iter(
+                [
+                    answer("TEXT"),
+                    answer(compact),
+                    answer(
+                        None,
+                        tool_calls=[call(prompt="Purple ship, side view", seed=17)],
+                    ),
+                    answer("Here it is"),
+                ]
+            )
+
+            def handle(request):
+                outgoing.append(json.loads(request.content))
+                return httpx.Response(200, json=next(replies))
+
+            transport = httpx.MockTransport(handle)
+            original_client = httpx.AsyncClient
+
+            def local(**kwargs):
+                return original_client(transport=transport, **kwargs)
+
+            with tempfile.TemporaryDirectory() as folder:
+                cfg = {
+                    **self.images,
+                    "output_directory": folder,
+                    **{
+                        k: __file__ for k in ("sd_cli", "diffusion_model", "llm", "vae")
+                    },
+                }
+
+                async def run(*args, **kwargs):
+                    Path(args[args.index("-o") + 1]).write_bytes(b"test")
+                    return SimpleNamespace(wait=AsyncMock(), returncode=0)
+
+                with (
+                    patch.object(openai, "client", UpstreamClient(registry)),
+                    patch.object(model_manager, "registry", registry),
+                    patch("llm.client.httpx.AsyncClient", side_effect=local),
+                    patch("llm.orchestration.generate_image", images.generate_image),
+                    patch.object(images, "image_config", cfg),
+                    patch.object(images, "image_generator", ImageGenerator(cfg)),
+                    patch.object(images, "_image_url", return_value=URL),
+                    patch.object(
+                        model_manager,
+                        "release_models_for_image_generation",
+                        AsyncMock(),
+                    ),
+                    patch(
+                        "api.images.asyncio.create_subprocess_exec", side_effect=run
+                    ) as process,
+                ):
+                    r = await self.post(text, model="auto")
+                    self.assertIn(URL, r.text)
+                    self.assertEqual(
+                        [q["model"] for q in outgoing],
+                        ["detector", "small", "answer-model", "answer-model"],
+                    )
+                    detector, compactor, chat, resume = outgoing
+                    self.assertIn("Reply IMAGE", detector["messages"][0]["content"])
+                    self.assertEqual(
+                        compactor["messages"][0]["content"], self.auto["system_prompt"]
+                    )
+                    for stage in (detector, compactor, resume):
+                        self.assertNotIn(self.images["system_prompt"], str(stage))
+                        self.assertNotIn("tools", stage)
+                    self.assertEqual(chat["messages"][-1]["content"], compact)
+                    self.assertEqual(str(chat).count(self.images["system_prompt"]), 1)
+                    self.assertEqual(
+                        chat["tools"][0]["function"]["name"], "generate_image"
+                    )
+                    argv = process.await_args.args
+                    self.assertEqual(
+                        argv[argv.index("-p") + 1], "Purple ship, side view"
+                    )
+                    self.assertEqual(argv[argv.index("--seed") + 1], "17")
+                    self.assertEqual(
+                        process.await_args.kwargs["stdout"], asyncio.subprocess.DEVNULL
+                    )
+                    for forbidden in (
+                        text,
+                        compact,
+                        self.images["system_prompt"],
+                        self.auto["system_prompt"],
+                        "generate_image",
+                    ):
+                        self.assertNotIn(forbidden, str(argv))
+
+    async def test_visual_compaction_falls_back_if_request_disappears(self):
+        text = "Please build a page and generate a purple hero image"
+        self.infer.side_effect = [answer("Build a page"), answer("ok")]
+        await self.post(text, model="auto")
+        self.assertEqual(self.body["messages"][-1]["content"], text)
+        self.assertEqual(self.body["tools"][-1]["function"]["name"], "generate_image")
+
+    async def test_automatic_structured_retry(self):
+        request = httpx.Request("POST", "http://local")
+        rejection = httpx.HTTPStatusError(
+            "tools unsupported",
+            request=request,
+            response=httpx.Response(400, request=request),
+        )
+        self.images.update(
+            intent_detection=False, system_prompt="Custom image invocation instructions"
+        )
+        self.infer.side_effect = [rejection, answer(BLOCK)]
+        r = await self.post("Draw a tower")
+        self.assertIn(URL, r.text)
+        self.assertNotIn("tools", self.body)
+        self.assertEqual(str(self.body).count(self.images["system_prompt"]), 1)
+        self.assertIn("<generate_image>", self.body["messages"][0]["content"])
+        self.paint.assert_awaited_once()

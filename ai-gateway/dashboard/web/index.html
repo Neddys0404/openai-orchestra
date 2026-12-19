@@ -115,10 +115,11 @@
             <article class="card setup">
               <div class="flex">
                 <h2>Launch settings</h2>
-                <button id="reset" class="text">Restore YAML</button>
+                <button id="reset" class="text">Restore original</button>
               </div>
               <div class="flex slotbar">
                 <label class="row">API model ID<select id="slot"></select></label>
+                <button class="text" id="renameModel">Rename</button>
                 <button class="text" id="newModel"><i data-icon="plus"></i>Add ID</button>
               </div>
               <p id="noSlot" hidden>Select a file and add an ID to serve your first model.</p>
@@ -209,9 +210,13 @@
             </article>
           </div>
         </section>
-        <section id="preferences" class="columns" hidden>
-          <article class="card">
-            <h2>Auto Compact Mode</h2>
+        <section id="preferences" hidden>
+          <details class="card">
+            <summary>
+              <i data-icon="layers"></i>
+              <span class="settingTitle"><strong>Auto Compact Mode</strong><span id="compactRoute"></span></span>
+              <span class="pill" id="compactStatus"></span>
+            </summary>
             <p>Auto always uses the execution model. Enable compaction to shorten longer prompts first.</p>
             <form id="compact">
               <div class="fields">
@@ -227,77 +232,93 @@
               </div>
               <div class="flex actions"><button class="primary">Save Auto Compact settings</button></div>
             </form>
-          </article>
-          <article class="card">
-            <div class="flex">
-              <h2>Image generation</h2>
-              <span class="pill" id="imageName"></span>
-            </div>
+          </details>
+          <details class="card">
+            <summary>
+              <i data-icon="image"></i>
+              <span class="settingTitle"><strong>Image generation</strong><span id="imageName"></span></span>
+              <span class="pill" id="imageStatus"></span>
+            </summary>
             <p id="imageInfo"></p>
             <form id="images">
+              <h3>General</h3>
               <div class="fields">
-                <label class="check wide">Universal image generation<input type="checkbox" name="universal" /></label>
+                <label class="check">Universal image generation<input type="checkbox" name="universal" /></label>
                 <label>Image generation model<select id="imageModel"></select></label>
+                <label>Maximum images per request<input type="number" name="max_images" min="1" max="8" required /></label>
+                <label class="check">Debug logging<input name="debug_logging" type="checkbox" /></label>
+              </div>
+              <h3>Intent Detection</h3>
+              <div class="fields">
                 <label class="check">Intent detection<input type="checkbox" name="intent_detection" /></label>
                 <label>Intent detection model<select name="detection_model_id"></select></label>
+              </div>
+              <h3>Model-Initiated Generation</h3>
+              <div class="fields">
                 <label class="check">Model-initiated generation<input type="checkbox" name="model_initiated" /></label>
                 <label>Invocation mode<select name="invocation_mode"><option value="automatic">Automatic</option><option value="native">Native tools</option><option value="structured">Structured fallback</option></select></label>
-                <label>Maximum images per request<input type="number" name="max_images" min="1" max="8" required /></label>
-                <label class="wide">Image generation system prompt<textarea rows="7" name="system_prompt" required></textarea></label>
-                <label class="check wide">Debug logging (job logs may contain prompts)<input name="debug_logging" type="checkbox" /></label>
-                <label>Sampling method<select name="sampling_method"></select></label>
-                <label>Steps<input name="steps" type="number" min="1" max="500" required /></label>
-                <label
-                  >CFG scale<input name="cfg_scale" type="number" step="any" min="0" max="100" required
-                /></label>
-                <label
-                  >Flow shift<input name="flow_shift" type="number" step="any" min="0.001" max="100" required
-                /></label>
-                <label
-                  >Timeout (s)<input name="timeout_seconds" type="number" min="1" max="86400" required
-                /></label>
-                <label
-                  >CPU threads<input name="threads" type="number" min="1" max="1024" placeholder="Auto"
-                /></label>
-                <label class="wide"
-                  >Allowed sizes · first is the default<input
-                    name="allowed_sizes"
-                    placeholder="1024x1024, 768x1024"
-                    required
-                /></label>
-                <label
-                  >VRAM budget (GiB)<input
-                    name="max_vram_gib"
-                    type="number"
-                    min="0"
-                    max="4096"
-                    step="any"
-                    placeholder="Engine default"
-                /></label>
-                <label
-                  >Auto fit<select name="auto_fit">
-                    <option value="">Engine default</option>
-                    <option value="true">On</option>
-                    <option value="false">Off</option>
-                  </select></label
-                >
-                <label class="check">CPU only<input name="cpu_only" type="checkbox" /></label>
-                <label class="check">Offload to CPU<input name="offload_to_cpu" type="checkbox" /></label>
-                <label class="check">CLIP on CPU<input name="clip_on_cpu" type="checkbox" /></label>
-                <label class="check">VAE on CPU<input name="vae_on_cpu" type="checkbox" /></label>
+                <label for="invocationPrompt">Image generation invocation system prompt</label>
+                <p id="invocationHelp">Instructions automatically injected into conversational LLMs to enable model-initiated image generation. These instructions are not passed to the image generation model.</p>
+                <textarea id="invocationPrompt" aria-describedby="invocationHelp" rows="7" name="system_prompt" required></textarea>
               </div>
+              <details class="runtime">
+                <summary>Sampling and Hardware</summary>
+                <div class="fields">
+                  <label>Sampling method<select name="sampling_method"></select></label>
+                  <label>Steps<input name="steps" type="number" min="1" max="500" required /></label>
+                  <label
+                    >CFG scale<input name="cfg_scale" type="number" step="any" min="0" max="100" required
+                  /></label>
+                  <label
+                    >Flow shift<input name="flow_shift" type="number" step="any" min="0.001" max="100" required
+                  /></label>
+                  <label
+                    >Timeout (s)<input name="timeout_seconds" type="number" min="1" max="86400" required
+                  /></label>
+                  <label
+                    >CPU threads<input name="threads" type="number" min="1" max="1024" placeholder="Auto"
+                  /></label>
+                  <label class="wide"
+                    >Allowed sizes · first is the default<input
+                      name="allowed_sizes"
+                      placeholder="1024x1024, 768x1024"
+                      required
+                  /></label>
+                  <label
+                    >VRAM budget (GiB)<input
+                      name="max_vram_gib"
+                      type="number"
+                      min="0"
+                      max="4096"
+                      step="any"
+                      placeholder="Engine default"
+                  /></label>
+                  <label
+                    >Auto fit<select name="auto_fit">
+                      <option value="">Engine default</option>
+                      <option value="true">On</option>
+                      <option value="false">Off</option>
+                    </select></label
+                  >
+                  <label class="check">CPU only<input name="cpu_only" type="checkbox" /></label>
+                  <label class="check">Offload to CPU<input name="offload_to_cpu" type="checkbox" /></label>
+                  <label class="check">CLIP on CPU<input name="clip_on_cpu" type="checkbox" /></label>
+                  <label class="check">VAE on CPU<input name="vae_on_cpu" type="checkbox" /></label>
+                </div>
+              </details>
               <div class="flex actions">
-                <button type="button" id="resetImage" class="text">Restore YAML</button
+                <button type="button" id="resetImage" class="text">Restore original</button
                 ><button class="primary">Save image settings</button>
               </div>
             </form>
-          </article>
-          <article class="card">
-            <div class="flex">
-              <h2>Gateway API key</h2>
-              <span id="keySource" class="pill"></span>
-            </div>
-            <p>Change the bearer key used by API clients. This leaves your dashboard login unchanged.</p>
+          </details>
+          <details class="card">
+            <summary>
+              <i data-icon="key"></i>
+              <span class="settingTitle"><strong>Gateway API key</strong><span>Manage the bearer key used by API clients.</span></span>
+              <span class="pill" id="keySource"></span>
+            </summary>
+            <p>Changing this key leaves your dashboard login unchanged.</p>
             <form id="rotate">
               <div class="fields">
                 <label class="wide"
@@ -324,7 +345,7 @@
               </p>
               <button class="primary">Change API key</button>
             </form>
-          </article>
+          </details>
         </section>
         <article id="downloads" class="card" hidden>
           <div class="flex">
@@ -352,7 +373,7 @@
     </div>
     <dialog id="createDialog">
       <form id="createForm">
-        <h2>Add model ID</h2>
+        <h2 id="idTitle">Add model ID</h2>
         <p id="createFile"></p>
         <label
           >Public API model ID<input
@@ -362,9 +383,9 @@
             pattern="[A-Za-z0-9][A-Za-z0-9_.\-]{0,63}"
             placeholder="e.g. qwen4-code"
         /></label>
-        <p>The new ID uses the selected file and launch settings. It loads on the first request.</p>
+        <p id="idHint">The new ID uses the selected file and launch settings. It loads on the first request.</p>
         <div class="flex actions">
-          <button type="button" id="dismiss">Cancel</button><button class="primary">Create ID</button>
+          <button type="button" id="dismiss">Cancel</button><button class="primary" id="idSubmit">Create ID</button>
         </div>
         <p id="createError" role="alert"></p>
       </form>

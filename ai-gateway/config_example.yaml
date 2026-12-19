@@ -119,6 +119,7 @@ image_generation:
     invocation_mode: automatic  # automatic, native or structured
     max_images: 1
     debug_logging: false
+    log_prompts: false  # Raw sd-cli output can include prompts.
     # system_prompt: "Override prompts/image.txt here."
     # Advertised through /v1/models for clients such as Odysseus. This ID is for
     # the Images API only; do not select it for chat completions.

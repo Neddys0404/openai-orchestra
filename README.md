@@ -2,7 +2,7 @@
 
 OpenAI Orchestra gives clients one OpenAI-compatible API for local **llama.cpp**, local **Basalt** and **remote** models. Clients can choose a model directly or use Auto Compact Mode with a fixed execution model. Orchestra starts managed servers on demand, queues requests and releases GPU resources when switching models or generating images.
 
-[Quick start](#quick-start) · [Dashboard](#model-dashboard) · [Engine selection](#choose-an-engine-in-configyaml) · [Routing](#switch-engines-without-changing-clients) · [Basalt installation](#install-basalt-and-qwen4) · [API](#use-the-api) · [Images](#image-generation) · [Docker](#docker) · [Services](#persistent-services) · [Troubleshooting](#troubleshooting)
+[Quick start](#quick-start) · [Dashboard](#model-dashboard) · [Engine selection](#choose-an-engine-in-configyaml) · [Auto Compact](#auto-compact-mode-and-migration) · [Routing](#switch-engines-without-changing-clients) · [Basalt installation](#install-basalt-and-qwen4) · [API](#use-the-api) · [Images](#image-generation) · [Docker](#docker) · [Services](#persistent-services) · [Troubleshooting](#troubleshooting)
 
 ## Quick start
 
@@ -47,7 +47,18 @@ docker compose "${files[@]}" config -q
 docker compose "${files[@]}" up -d --build
 ```
 
-By default, open [the dashboard](http://127.0.0.1:8080) on the server or use `ssh -L 8080:127.0.0.1:8080 user@server` from your workstation. To serve other devices over a VPN, set `ORCHESTRA_ADMIN_BIND` to the server's private VPN IPv4 address before running Compose and browse to that address on port 8080. Use the same overlays and address for future upgrades. The overlay keeps the parent model mount read-only, mounts `models/downloads` writable and persists profiles, sessions and images in named volumes. Back up any pre-existing container-only data before recreating a container.
+By default, open [the dashboard](http://127.0.0.1:8080) on the server or use `ssh -L 8080:127.0.0.1:8080 user@server` from your workstation. To serve other devices over a VPN, set `ORCHESTRA_ADMIN_BIND` to the server's private VPN IPv4 address before running Compose and browse to that address on port 8080. Use the same overlays and address for future upgrades.
+
+**Upgrading an existing dashboard?** Back up your private YAML and any container-only data first. Recreate the service with the updated dashboard overlay using the command above. Restarting the old container leaves its previous mounts in place.
+
+| Host path or volume | Container path | Dashboard access |
+| --- | --- | --- |
+| `./ai-gateway/config.yaml` | `/app/config.yaml` | Read and write for settings and profile migration |
+| `./models` | `/models` | Read-only model library |
+| `./models/downloads` | `/models/downloads` | Read and write for Hugging Face downloads |
+| `dashboard_state`, `gateway_sessions`, `gateway_images` | `/app/.dashboard`, `/app/sessions`, `/app/ImageGen` | Persistent named volumes |
+
+Create `models/downloads` as the host user who should own the downloads. When Docker runs as root, new download directories and files inherit their parent’s owner and group.
 
 For **native** use, export these variables before the quick-start command or set absolute paths in your service environment.
 
@@ -58,7 +69,7 @@ export ORCHESTRA_DASHBOARD_HOST=127.0.0.1
 export ORCHESTRA_DASHBOARD_PORT=8080
 ```
 
-Alternatively, supply `ORCHESTRA_DASHBOARD_KEY` directly in a private service environment. The key must differ from your client API key and contain at least 16 characters. The file setting takes precedence. Native profiles default to `ai-gateway/.dashboard`. Override with `ORCHESTRA_STATE_DIR`. If the runtime binaries are outside PATH, add a top-level block to `config.yaml` with the correct absolute paths.
+Alternatively, supply `ORCHESTRA_DASHBOARD_KEY` directly in a private service environment. The key must differ from your client API key and contain at least 16 characters. The file setting takes precedence. Native private state defaults to `ai-gateway/.dashboard`. Override with `ORCHESTRA_STATE_DIR`. If the runtime binaries are outside PATH, add a top-level block to `config.yaml` with the correct absolute paths.
 
 ```yaml
 dashboard:
@@ -69,24 +80,41 @@ dashboard:
 
 ### Switch models and edit launch parameters
 
-1. Select an **API model ID** in Launch settings. Existing IDs must be managed local answer models on `localhost` or `127.0.0.1` with an explicit port. The classifier and external servers stay outside dashboard control.
+1. Select an **API model ID** in Launch settings. Existing IDs must be managed local models on `localhost` or `127.0.0.1` with an explicit port. The classifier is editable like other local models. **Rename** unloads the model and updates references, including Auto Compact, detection, refinement and routes. Update clients that directly use the old ID. External servers stay outside launch control.
 2. Search the **Model library** and choose a file. Orchestra scans nested directories, groups complete split GGUF sets and hides projector files, symlinks and partial downloads. File extensions select llama.cpp or Basalt. Check that the weights are compatible with the engine before loading.
 3. Adjust context length, idle timeout and engine parameters. GGUF supports GPU layers, CPU threads, batch size and an optional adjacent `mmproj*.gguf`. Basalt supports GPU index, KV format and dynamic vision. Advanced settings also supply sampling defaults. Explicit API request values take priority. Changing files builds a new profile. Review the settings before saving, especially if the YAML uses custom engine flags.
-4. **Save** unloads the selected managed server and applies the new profile on next request. **Save & load** also starts the engine immediately and restores the previous definition if startup fails. Changes wait for active requests and streams. The square stop button unloads the selected managed process. **Restore YAML** removes its override. Profiles survive restarts without rewriting your YAML.
+4. **Save** unloads the selected managed server and applies the new profile on next request. **Save & load** also starts the engine immediately and restores the previous definition if startup fails. Changes wait for active requests and streams. The square stop button unloads the selected managed process. **Restore original** reverts to the profile before the first edit.
+
+Model settings, Auto Compact and image settings write directly to the active YAML file. The first launch migrates existing dashboard profiles from JSON. The `dashboard_state` section records restore points and dashboard-created IDs. Back up the file before upgrading. Rewritten YAML sections may lose comments. Restart after manual edits before saving from the dashboard. Docker single-file mounts are updated in place, so use the dashboard as the sole writer while it runs.
 
 ### Add IDs and keep a model loaded
 
-Choose a file and its launch settings, then click **Add ID**. Enter a unique public name such as `qwen4-code`. New IDs appear in `GET /v1/models` immediately and can be selected directly by clients. They use a free internal loopback port in the range 18100–18199. Existing routes stay unchanged. **Remove ID** unloads and unregisters a dashboard-created ID without deleting its weights. IDs defined in YAML retain the **Restore YAML** action.
+Choose a file and its launch settings, then click **Add ID**. Enter a unique public name such as `qwen4-code`. New IDs appear in `GET /v1/models` immediately and can be selected directly by clients. They use a free internal loopback port in the range 18100–18199. Existing routes stay unchanged. **Remove ID** unloads and unregisters a dashboard-created ID without deleting its weights. IDs defined in YAML retain the **Restore original** action.
 
-Enable **Keep model loaded** and click **Save & load** to keep that ID in memory beyond the idle timeout. **Save** alone waits for the first request. A pinned GPU model can block other GPU launches. Use the square stop button to free memory or turn off persistence and save. Image generation and shutdown still release pinned models. Persistence saves the setting across restarts and weights load on demand.
+Enable **Keep model loaded** and click **Save & load** to keep that ID in memory beyond the idle timeout. **Save** alone waits for the first request. A pinned GPU model can block other GPU launches. Use the square stop button to free memory or turn off persistence and save. GPU image jobs and shutdown still release pinned models. Persistence saves the setting across restarts and weights load on demand.
 
 ### Settings
+
+Expand **Auto Compact Mode**, **Image generation** or **Gateway API key** independently. Collapsing a section keeps edits in the form. Save each section before leaving the page.
+
+**Auto Compact Mode** lets you select the compaction and execution models separately. The collapsed row shows the saved model IDs. See [Auto Compact Mode and migration](#auto-compact-mode-and-migration) for routing defaults.
 
 **Gateway API key** controls API clients on port 8000. Generate a random key or enter and confirm 24–256 printable ASCII characters without spaces. Copy it to your password manager before clicking **Change API key**. The previous key stops working for new requests immediately. The dashboard key, upstream credentials and YAML stay unchanged. Signed image links using the gateway key expire on rotation unless you set a separate `signed_url_secret`.
 
 The dashboard stores only a SHA-256 digest in `credential.json` in the private state directory. It takes priority over the environment and YAML. If a client key is lost, sign in with the dashboard key and generate a replacement. Keep the same state volume mounted on upgrades. Removing that volume reactivates the configured fallback key.
 
-**Image generation** controls sampler, steps, CFG scale, flow shift, allowed sizes, timeout, thread count, VRAM budget, automatic fitting and CPU offloading for the configured image runtime. Enter comma-separated sizes such as `1024x1024, 768x1024`. Dimensions must be multiples of eight from 64 to 4096. The first size is the default for direct and chat-generated images when clients omit a size. Changes wait for active work, then apply to subsequent jobs. **Restore YAML** clears these overrides. Executable and weight paths remain in `config.yaml`.
+**Image generation** groups the controls by what they affect.
+
+| Group | What you can configure |
+| --- | --- |
+| General | Enable universal chat images, check the configured image model, set the per-request image limit and enable debug statistics. |
+| Intent Detection | Route standalone image requests using local rules or an optional detection model. |
+| Model-Initiated Generation | Allow the conversational model to call `generate_image`, choose the invocation mode and edit the invocation system prompt. |
+| Sampling and Hardware | Expand to set the sampler, steps, CFG scale, flow shift, resolutions, timeout, CPU threads, VRAM budget and offloading. |
+
+The **Image generation invocation system prompt** goes to the conversational LLM. Orchestra passes the resulting visual description and generation parameters to the image backend. Saving applies the instructions to subsequent requests without a restart. The YAML key remains `image_generation.system_prompt`.
+
+Enter comma-separated sizes such as `1024x1024, 768x1024`. Each dimension must be a multiple of eight from 64 to 4096. The first size is the default. **Restore original** reverts image settings to their values before the first dashboard edit. Executable and weight paths stay in YAML.
 
 ### Downloads and logs
 
@@ -226,9 +254,9 @@ To switch **per request** without restarting, send `local-chat`, `qwen4-basalt` 
 
 ### Auto Compact Mode and migration
 
-Chat requests using `auto`, `gateway` or no model go to `execution_model_id`. For an eligible final user turn, only its text goes to `compaction_model_id` first. Both fields take registered IDs. Dashboard **Settings → Auto Compact Mode** lists local and remote text models. Set `text_generation: false` on incompatible entries. Dashboard overrides persist in `auto_compact.json` in the dashboard state directory and load when the dashboard starts.
+Chat requests using `auto`, `gateway` or no model go to `execution_model_id`. For an eligible final user turn, only its text goes to `compaction_model_id` first. Both fields take registered IDs. Dashboard **Settings → Auto Compact Mode** lists local and remote text models. Set `text_generation: false` on incompatible entries. Changes persist in the YAML `auto_compact` section.
 
-Existing YAML works without a rewrite. Set both IDs explicitly before upgrading if the destination matters. In their absence, Orchestra uses `routes.chat.model` or the first registered non-classifier model for execution and the old `gateway.classifier_model` or execution model for compaction. Remove unused classifier labels, timeouts, route keywords and the optional `image_gen` route. Route names still work as explicit aliases. The supplied [compaction prompt](ai-gateway/prompts/compact.txt) can be edited in Settings or overridden with `auto_compact.system_prompt`.
+Legacy routing settings are accepted on startup. Set both IDs explicitly before upgrading if the destination matters. In their absence, Orchestra uses `routes.chat.model` or the first registered non-classifier model for execution and the old `gateway.classifier_model` or execution model for compaction. Remove unused classifier labels, timeouts, route keywords and the optional `image_gen` route. Route names still work as explicit aliases. The supplied [compaction prompt](ai-gateway/prompts/compact.txt) can be edited in Settings or overridden with `auto_compact.system_prompt`.
 
 Token thresholds and reductions are estimates. Code-like input and multiple text parts bypass compaction. Check the compactor’s fidelity on your workload. A timeout includes startup. Failed or invalid compaction falls back to the original unless `fallback_to_original: false`. A remote compactor receives user text. Switching models can add latency even when the prompt shrinks. Enable debug logging to see estimates, timings and fallback events.
 
@@ -326,16 +354,27 @@ Use the `image_generation` section in the [full template](ai-gateway/config_exam
 ```bash
 curl -fsS http://127.0.0.1:8000/v1/images/generations \
   -H "Authorization: Bearer $AI_GATEWAY_API_KEY" -H 'Content-Type: application/json' \
-  -d '{"prompt":"A reading nook in morning light","size":"1024x1024","n":1,"response_format":"url"}'
+  -d '{"prompt":"A reading nook in morning light","size":"1024x1024","seed":42,"n":1,"response_format":"url"}'
 ```
 
 The direct endpoint runs one job without classification or refinement. The default output is `b64_json`. Signed URLs work without a bearer token until expiration (300 seconds by default). Treat them as private. Set `image_generation.base_url` to the public origin behind a proxy. Signing uses `signed_url_secret` or the gateway API key. Choose the advertised image ID or an alias such as `gpt-image-1` in your client's image settings.
 
 ### Universal images through chat
 
-With `image_generation.enabled` and `universal` enabled, any registered chat model or route can return signed links. The image model selector shows the one configured sd-cli runtime. The first allowed size is the default. `max_images` limits both invocations and total images per chat request (1–8). The direct Images API remains single-image. Disabling `universal` leaves that API available.
+Enable `image_generation.enabled` and `image_generation.universal` to make images available through registered chat models and routes. Intent detection and model invocation work independently.
+
+| Intent detection | Model-initiated generation | Chat behavior |
+| --- | --- | --- |
+| On | On | Standalone image requests can go directly to generation. Mixed tasks can use the image tool. |
+| On | Off | Only requests routed directly by the detector can generate images. |
+| Off | On | The conversational model decides whether to invoke the tool. |
+| Off | Off | Chat runs without automatic image generation. |
+
+Disabling `universal` turns off both paths. The direct Images API remains available while the image backend is enabled. It generates one image per request. For chat, `max_images` limits the number of invocations and total images per request (1–8).
 
 ```bash
+base=http://127.0.0.1:8000
+auth="Authorization: Bearer $AI_GATEWAY_API_KEY"
 curl -sS "$base/v1/chat/completions" -H "$auth" -H 'Content-Type: application/json' \
   -H 'Idempotency-Key: city-preview-1' \
   -d '{"model":"auto","messages":[{"role":"user","content":"Generate an image of a futuristic city"}]}'
@@ -343,9 +382,19 @@ curl -N "$base/v1/chat/completions" -H "$auth" -H 'Content-Type: application/jso
   -d '{"model":"coder","stream":true,"messages":[{"role":"user","content":"Build a webpage and generate a hero image for it"}]}'
 ```
 
-- `intent_detection` uses English request patterns for standalone image tasks. Set `detection_model_id` to consult a text model on candidates. The optional `prompt_refiner` still prepares standalone requests. Mixed tasks go through the execution model.
-- `model_initiated` injects [image instructions](ai-gateway/prompts/image.txt) and handles assistant calls to `generate_image`. The tool accepts `prompt`, optional `negative_prompt`, paired `width` and `height`, and `count`. In `automatic` mode native tools are preferred. Set `supports_tools: false` on a model for [structured calls](ai-gateway/prompts/structured.txt), or force `native` or `structured` globally. Calls with client-owned `generate_image`, forced tool choices, explicit response formats or multiple text choices bypass internal tool injection.
-- Image-capable streams buffer model turns and emit SSE keepalives before delivering the final deltas. Other streams pass through. Usage reflects the final model response. Signed links can reach a remote execution model during resumption. Debug job logs may contain prompts.
+#### How the gateway handles an image request
+
+1. **Detect intent.** English request patterns identify standalone candidates. Set `detection_model_id` to consult a text model on candidates. Confirmed standalone requests can use the optional `prompt_refiner` and skip Auto Compact.
+2. **Prepare the conversation.** Mixed or context-dependent requests go to the selected conversational model. On `auto`, eligible prompts pass through compaction first. The gateway adds the [invocation instructions](ai-gateway/prompts/image.txt) and the applicable calling mechanism to the execution request.
+3. **Invoke the backend.** The gateway validates the assistant’s `generate_image` arguments and runs sd-cli. The tool accepts `prompt`, optional `negative_prompt`, paired `width` and `height`, `seed` and `count`. Clients do not need to execute this tool.
+4. **Return the result.** The gateway returns signed links. For mixed tasks, it sends the results back to the conversational model to finish the response. A remote execution model may therefore receive signed links.
+
+#### Compatibility and retries
+
+- `invocation_mode: automatic` prefers native tools. Set `supports_tools: false` on a model for [structured calls](ai-gateway/prompts/structured.txt), or force `native` or `structured` globally. Structured commands must occupy the entire assistant turn. Quoted examples and fenced code do not execute.
+- Client-owned `generate_image` tools, forced tool choices, non-text response formats and multiple text choices bypass internal tool injection.
+- Image-capable streams buffer model turns and emit SSE keepalives before delivering final deltas. Other streams pass through. Usage reflects the final model response.
+- Debug logging records statistics. Raw sd-cli output may contain prompts and requires explicit `image_generation.log_prompts: true`.
 - Reuse an `Idempotency-Key` with the same chat payload and credentials on retries. Successful links are cached in memory for up to four minutes within their signing lifetime (256 entries, single gateway process). Restarting clears this cache.
 
 ### Experimental local tools

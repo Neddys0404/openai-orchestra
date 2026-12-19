@@ -111,6 +111,7 @@ class CompletionRequest(BaseModel):
 
 
 class ImageGenerationRequest(BaseModel):
+    seed: int | None = Field(None, strict=True, ge=-1, le=2147483647)
     prompt: str = Field(..., min_length=1)
     n: int = 1
     size: str | None = None

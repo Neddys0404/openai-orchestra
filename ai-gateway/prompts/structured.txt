@@ -11,5 +11,6 @@ If native function calling is unavailable, invoke image generation by emitting t
 
 This block is intercepted by the orchestration system and executed using the configured image generation backend.
 
+Emit only the invocation block in this turn. Wait for the result before writing other content.
 Do not wrap the invocation block in a Markdown code fence.
 Do not simulate or fabricate the image generation result.

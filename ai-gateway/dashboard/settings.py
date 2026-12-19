@@ -12,6 +12,8 @@ from pydantic import ConfigDict, Field, field_validator
 
 from managers.router_manager import ImageRouting, text_models
 
+from .config import document, save
+
 
 def state_directory():
     return Path(
@@ -121,26 +123,38 @@ class ImageSettings:
                     [*SAMPLERS, self.original.get("sampling_method", "euler")]
                 )
             ),
-            "custom": self.path.exists(),
+            "custom": "image_original"
+            in self.manager.config.get("dashboard_state", {}),
         }
 
-    def restore(self):
-        if self.config.get("enabled") and self.path.exists():
-            params = ImageParameters.model_validate_json(self.path.read_text())
-            self.config.update(params.model_dump(exclude_unset=True))
+    def stage(self, data, values):
+        section = data.setdefault("image_generation", self.config.copy())
+        state = data.setdefault("dashboard_state", {})
+        state["version"] = 1
+        state.setdefault(
+            "image_original",
+            {k: v for k, v in section.items() if k in ImageParameters.model_fields},
+        )
+        section.update(values)
 
     def update(self, params):
         if not self.config.get("enabled"):
             raise ValueError("Image generation is disabled in config.yaml.")
+        data = document(self.manager)
         if params is None:
-            self.path.unlink(missing_ok=True)
-            self.config.clear()
-            self.config.update(self.original)
-            return
-        if params.detection_model_id and params.detection_model_id not in text_models(self.manager):
-            raise ValueError("Unknown detection model.")
-        if params.sampling_method not in self.snapshot()["samplers"]:
-            raise ValueError("Unsupported sampler.")
-        values = params.model_dump()
-        write_json(self.path, values)
-        self.config.update(values)
+            original = data.get("dashboard_state", {}).pop("image_original", None)
+            if original is None:
+                return
+            for key in ImageParameters.model_fields:
+                data["image_generation"].pop(key, None)
+            data["image_generation"].update(original)
+        else:
+            if (
+                params.detection_model_id
+                and params.detection_model_id not in text_models(self.manager)
+            ):
+                raise ValueError("Unknown detection model.")
+            if params.sampling_method not in self.snapshot()["samplers"]:
+                raise ValueError("Unsupported sampler.")
+            self.stage(data, params.model_dump())
+        save(self.manager, data)

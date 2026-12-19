@@ -24,6 +24,10 @@ class Link(BaseModel):
     url: str = Field(max_length=4096)
 
 
+class Rename(BaseModel):
+    name: str
+
+
 class Change(BaseModel):
     profile: Profile
     load: bool = False
@@ -112,6 +116,11 @@ def create_site(control, key):
         if not task:
             raise HTTPException(404, "Job is no longer running.")
         task.cancel()
+        return {"ok": True}
+
+    @site.post("/api/models/{name}/rename")
+    async def rename(name: str, change: Rename):
+        await control.rename(name, change.name)
         return {"ok": True}
 
     @site.put("/api/models/{name}")

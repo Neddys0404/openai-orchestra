@@ -750,29 +750,177 @@ dialog::backdrop {
   gap: 4px;
 }
 #preferences {
-  align-items: start;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
 }
-#preferences textarea { resize: vertical; min-height: 100px; line-height: 1.5; }
-#preferences .wide {
-  grid-column: 1 / -1;
+#preferences .card {
+  margin: 0;
+  padding: 0 24px;
 }
-#preferences p,
-#createForm p {
-  margin: 14px 0 18px;
+#preferences .card[open] {
+  padding-bottom: 24px;
 }
-#preferences .check {
+#preferences summary {
   display: flex;
-  justify-content: space-between;
+  align-items: center;
+  gap: 16px;
+  list-style: none;
+  padding: 20px 0;
 }
-#preferences .check input,
+#preferences summary::-webkit-details-marker {
+  display: none;
+}
+#preferences summary::after {
+  content: "";
+  width: 8px;
+  height: 8px;
+  flex: none;
+  border: solid var(--gray);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+  margin: 0 4px 4px;
+}
+#preferences details[open] > summary::after {
+  transform: rotate(225deg);
+  margin-bottom: -4px;
+}
+#preferences summary:hover,
+#preferences summary i {
+  color: var(--hot);
+}
+#preferences summary i {
+  padding: 12px;
+  border-radius: 14px;
+  background: #fff1ed;
+}
+.settingTitle {
+  display: grid;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.settingTitle strong {
+  font-size: 18px;
+  letter-spacing: -0.5px;
+}
+.settingTitle span {
+  color: var(--gray);
+  font-weight: 500;
+}
+#preferences .enabled {
+  background: #eaf9f3;
+  color: #087552;
+}
+#preferences .fields {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+  margin: 0;
+}
+#preferences .fields label {
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 20px;
+  padding: 12px 0;
+  border-top: 1px solid #ededf1;
+  font-size: 13px;
+}
+#preferences .check input {
+  justify-self: end;
+  margin: 0;
+  padding: 3px;
+}
 #settings .row.check input {
   flex: none;
 }
+#preferences textarea {
+  resize: vertical;
+  min-height: 100px;
+  line-height: 1.5;
+}
+#preferences label:has(textarea) {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+#images h3 {
+  margin: 24px 0 10px;
+  font-size: 15px;
+}
+#images label[for="invocationPrompt"] {
+  display: block;
+  padding-bottom: 4px;
+}
+#images #invocationHelp {
+  margin: 0 0 10px;
+  line-height: 1.55;
+}
+#images label:has(:disabled),
+#images:has(#invocationPrompt:disabled) :is([for="invocationPrompt"], #invocationHelp, #invocationPrompt) {
+  opacity: 0.55;
+}
+#images .runtime {
+  margin-top: 18px;
+}
+#preferences .runtime {
+  border-block: 1px solid #ededf1;
+  margin: 0;
+}
+#preferences .runtime summary {
+  justify-content: space-between;
+  font-size: 15px;
+}
+#preferences p,
+#createForm p {
+  margin: 0 0 16px;
+}
+#createForm p,
+#rotate p {
+  margin-top: 14px;
+}
 #preferences .actions {
-  margin-top: 22px;
+  justify-content: flex-end;
+  gap: 18px;
+  margin-top: 18px;
+}
+#preferences .primary {
+  flex: none;
+  min-width: 200px;
 }
 #rotate .primary {
-  width: 100%;
+  display: block;
+  margin-left: auto;
+}
+@media (max-width: 640px) {
+  #preferences .card {
+    padding-inline: 16px;
+  }
+  #preferences summary {
+    gap: 10px;
+  }
+  #preferences summary i {
+    display: none;
+  }
+  .settingTitle strong {
+    font-size: 16px;
+  }
+  #preferences .pill {
+    font-size: 11px;
+    padding: 5px 9px;
+  }
+  #preferences .fields label {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+  #preferences .fields .check {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  #preferences .actions {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  #preferences .primary {
+    width: 100%;
+  }
 }
 #createForm label {
   display: grid;
@@ -801,15 +949,5 @@ dialog::backdrop {
     font-size: 11px;
     padding: 0 6px;
     gap: 2px;
-  }
-  #preferences .fields {
-    gap: 12px;
-  }
-  #preferences .check {
-    flex-wrap: wrap;
-    gap: 4px;
-  }
-  #preferences .actions {
-    flex-wrap: wrap;
   }
 }

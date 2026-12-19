@@ -14,6 +14,7 @@ services:
     secrets:
       - dashboard_key
     volumes:
+      - ./ai-gateway/config.yaml:/app/config.yaml:rw
       - ./models/downloads:/models/downloads
       - dashboard_state:/app/.dashboard
       - gateway_sessions:/app/sessions

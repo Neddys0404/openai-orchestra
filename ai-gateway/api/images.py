@@ -130,7 +130,7 @@ def make_images_response(
 
 
 async def generate_image(
-    prompt: str, size: str | None, base_url: str, *, negative_prompt: str = ""
+    prompt: str, size: str | None, base_url: str, *, negative_prompt: str = "", seed: int | None = None
 ) -> ImageResult:
     """Generate an image and return an endpoint-neutral internal result."""
     size = _validate_image_size(size)
@@ -139,7 +139,7 @@ async def generate_image(
     log: TextIO | None = None
     output_file: Path | None = None
     try:
-        job = image_generator.prepare(prompt, size, negative_prompt)
+        job = image_generator.prepare(prompt, size, negative_prompt, seed)
         await model_manager.release_models_for_image_generation()
         output_file = job.output_file
         log = job.log_file.open("w", encoding="utf-8")
@@ -147,7 +147,7 @@ async def generate_image(
         process = await asyncio.create_subprocess_exec(
             *job.command,
             stdin=asyncio.subprocess.DEVNULL,
-            stdout=log if image_config.get("debug_logging") else asyncio.subprocess.DEVNULL,
+            stdout=log if image_config.get("log_prompts") is True else asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.STDOUT,
             env=job.environment,
         )
@@ -191,6 +191,7 @@ async def create_image(request: ImageGenerationRequest, raw_request: Request):
             request.prompt,
             request.size,
             str(raw_request.base_url),
+            seed=request.seed,
         )
         return make_images_response(
             image, _validate_images_response_format(request.response_format)

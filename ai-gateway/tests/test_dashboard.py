@@ -81,7 +81,7 @@ class DashboardTests(unittest.IsolatedAsyncioTestCase):
         rows = catalog(self.models)
         self.assertEqual(len(rows), 3)
         self.assertEqual(sum(f["parts"] for f in rows), 4)
-        self.assertEqual(set(self.control.snapshot()["slots"]), {"chat"})
+        self.assertEqual(set(self.control.snapshot()["slots"]), {"chat","classifier"})
 
     async def test_access_control(self):
         for path, method in [
@@ -303,7 +303,7 @@ class DashboardTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.pack.exists())
         self.assertNotIn(name, self.manager.registry.names())
         self.assertNotIn(name, self.manager.states)
-        self.assertNotIn(name, self.control.path.read_text())
+        self.assertNotIn(name, self.config.read_text())
 
     async def test_image_settings_safe_fields_and_restore(self):
         from dashboard.settings import ImageSettings
@@ -332,33 +332,70 @@ class DashboardTests(unittest.IsolatedAsyncioTestCase):
                 self.client.put(
                     url,
                     headers=self.headers,
-                    json={"steps": 10, "allowed_sizes": ["512x512"], "cpu_only": True},
+                    json={"steps": 10, "allowed_sizes": ["512x512"], "cpu_only": True, "system_prompt": "Only invoke for original assets"},
                 )
             )
             await asyncio.sleep(0.02)
             self.assertFalse(task.done())
         self.assertEqual((await task).status_code, 200)
         self.assertEqual(config["steps"], 10)
+        from managers.router_manager import settings
+        for manager in (self.manager, ModelManager(self.config)):
+            self.assertEqual(settings(manager)[1].system_prompt, "Only invoke for original assets")
         self.assertTrue(config["cpu_only"])
         self.assertNotIn(
             "never-include-this",
             (await self.client.get("/api/state", headers=self.headers)).text,
         )
-        config["steps"] = 1
-        self.control.images.restore()
-        self.assertEqual(config["steps"], 10)
+        self.assertEqual(ModelManager(self.config).config["image_generation"]["steps"], 10)
         await self.client.delete(url, headers=self.headers)
         self.assertEqual(config["steps"], 4)
         self.assertEqual(config["signed_url_secret"], "never-include-this")
+        self.assertNotIn("system_prompt",config)
 
     async def test_auto_compact_persistence(self):
         params = dict(compaction_model_id="remote", execution_model_id="chat", temperature=0.2)
         url = "/api/auto-compact"
         result = await self.client.put(url, json=params, headers=self.headers)
         self.assertEqual(result.status_code, 200)
-        del self.manager.config["auto_compact"]
-        self.control.restore()
-        self.assertEqual(self.manager.config["auto_compact"]["temperature"], 0.2)
+        self.assertEqual(ModelManager(self.config).config["auto_compact"]["temperature"], 0.2)
         params["execution_model_id"] = "auto"
         result = await self.client.put(url, json=params, headers=self.headers)
         self.assertIn(result.status_code, (409, 422))
+
+    async def test_rename_classifier_and_references(self):
+        params = dict(compaction_model_id="classifier", execution_model_id="chat")
+        await self.client.put("/api/auto-compact", json=params, headers=self.headers)
+        path = "/api/models/classifier/rename"
+        for bad in ("auto","chat","a/b"):
+            result = await self.client.post(path,json={"name":bad},headers=self.headers)
+            self.assertEqual(result.status_code,409)
+        result=await self.client.post(path,json={"name":"compact"},headers=self.headers)
+        self.assertEqual(result.status_code,200)
+        for m in (self.manager,ModelManager(self.config)):
+            self.assertNotIn("classifier",m.registry.names())
+            self.assertEqual(m.config["auto_compact"]["compaction_model_id"],"compact")
+            self.assertEqual(m.registry.get("compact").upstream_model,"compact")
+        with patch.object(self.manager,"_listening",return_value=False):
+            await self.control.apply("compact",Profile(path="folder with space/test.gguf",layers=0))
+        self.assertTrue(ModelManager(self.config).config["models"]["compact"]["cpu_only"])
+
+    async def test_external_edits_are_preserved(self):
+        self.config.write_text(self.config.read_text()+"\n# external change\n")
+        params = dict(compaction_model_id="classifier", execution_model_id="chat")
+        response=await self.client.put("/api/auto-compact",json=params,headers=self.headers)
+        self.assertEqual(response.status_code,409)
+        self.assertTrue(self.config.read_text().endswith("# external change\n"))
+        self.assertNotIn("auto_compact",self.manager.config)
+
+    async def test_legacy_profile_migration(self):
+        import json
+        self.control.path.write_text(json.dumps({"chat":{"path":"folder with space/q.basalt"}}))
+        self.control.restore()
+        self.assertEqual(ModelManager(self.config).registry.get("chat").engine,"basalt")
+        self.control.path.write_text("{}")
+        other=Control(ModelManager(self.config),self.models,self.control.state_dir)
+        other.restore()
+        self.assertTrue(other.snapshot()["slots"]["chat"]["custom"])
+        await other.apply("chat",None)
+        self.assertEqual(ModelManager(self.config).registry.get("chat").engine,"llama.cpp")

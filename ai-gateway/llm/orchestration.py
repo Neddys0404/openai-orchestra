@@ -29,6 +29,7 @@ class ImageArgs(BaseModel):
     width: Dimension | None = None
     height: Dimension | None = None
     count: int = Field(1, ge=1, le=8)
+    seed: int | None = Field(None, ge=-1, le=2147483647)
 
 
 TOOL = {
@@ -71,6 +72,17 @@ def intent(text):
         "",
         text.strip().lower(),
     )
+    if re.search(
+        r"\b(?:code|script|program|function|snippet|tutorial|example)\b.{0,80}\b(?:generat\w*|draw\w*|creat\w*|render\w*)\b"
+        r"|\b(?:compare|difference between|discuss|how (?:can|would|should))\b",
+        value,
+    ) and not re.search(r"\band (?:then )?(?:generate|draw|create)\b", value):
+        return "exclude"
+    if re.match(rf"^(?:{RENDER}|generate|create|make|design)\b", value) and re.search(
+        r"\b(?:and|then|also)\s+(?:explain|describe|list|tell|write|analyze|interpret)\b",
+        value,
+    ):
+        return "mixed"
     if NEGATIVE.search(value) and not re.search(
         r"\band (?:generate|draw|create)\b", value
     ):
@@ -161,6 +173,7 @@ class Chat:
             else router.resolve_model(payload["model"])
         )
         self.direct = False
+        self.image_only = False
         self.mode = None
         self.urls = []
         self.seen = set()
@@ -235,6 +248,13 @@ class Chat:
                 cfg.timeout_seconds,
             )
             validate_compact(self.text, result)
+            # A rewrite that removes the visual request can disable the tool
+            # even though the execution model still has it available.
+            visual = rf"\b(?:{VISUAL}|{RENDER})\b"
+            if re.search(visual, self.text, re.I) and not re.search(
+                visual, result, re.I
+            ):
+                raise ValueError("Missing visual requirements")
             target[key] = result
         except Exception as exc:
             fallback = True
@@ -264,7 +284,7 @@ class Chat:
                 )
                 for m in self.messages
             )
-            and not p.get("response_format")
+            and (p.get("response_format") or {}).get("type", "text") == "text"
             and p.get("tool_choice") in (None, "auto")
             and not any(
                 isinstance(t.get("function"), dict)
@@ -274,14 +294,16 @@ class Chat:
             )
         )
         kind = intent(self.text) if safe else "exclude"
+        # Context-dependent turns need the execution model's full history. A
+        # standalone classifier cannot prepare those prompts from one turn.
+        standalone = (
+            isinstance(self.parts, str)
+            or isinstance(self.parts, list)
+            and len(self.parts) == 1
+        ) and all(m["role"] in ("system", "developer") for m in self.messages[:-1])
         if cfg.debug_logging:
             logger.info("Orchestration %s", f"image_intent={kind} request={self.name}")
-        if (
-            safe
-            and cfg.intent_detection
-            and (isinstance(self.parts, str) or len(self.parts) == 1)
-            and not p.get("tools")
-        ):
+        if safe and cfg.intent_detection and standalone and not p.get("tools"):
             if cfg.detection_model_id and kind in ("direct", "uncertain"):
                 try:
                     label = await asyncio.wait_for(
@@ -299,24 +321,20 @@ class Chat:
                         "Orchestration %s",
                         "Intent detector unavailable, using local rules",
                     )
-            if (
-                kind == "direct"
-                and len(
-                    [
-                        m
-                        for m in self.messages
-                        if m["role"] not in ("system", "developer")
-                    ]
-                )
-                == 1
-            ):
+            if kind == "direct":
                 self.direct = True
                 return
+        self.image_only = standalone and kind == "direct"
         self.check(self.name)
         p["model"] = self.name
         if self.alias:
             await self.compact()
-        if safe and kind != "exclude" and cfg.model_initiated and p.get("n", 1) == 1:
+        if (
+            safe
+            and kind != "exclude"
+            and cfg.model_initiated
+            and p.get("n") in (None, 1)
+        ):
             self.mode = cfg.invocation_mode
             if self.mode == "automatic":
                 self.mode = (
@@ -330,19 +348,44 @@ class Chat:
     def inject(self, mode):
         body = deepcopy(self.payload)
         body.pop("stream_options", None)
+        existing = any(
+            m["role"] == "system"
+            and self.image.system_prompt in str(m.get("content", ""))
+            for m in body["messages"]
+        )
         instruction = (
-            self.image.system_prompt
-            + "\nAllowed sizes: "
+            ("" if existing else self.image.system_prompt + "\n")
+            + "Allowed sizes: "
             + ", ".join(self.config.get("allowed_sizes", ["1024x1024"]))
         )
         if mode == "native":
             body["tools"] = [*(body.get("tools") or []), TOOL]
         else:
             instruction += "\n" + STRUCTURED
-        body["messages"].insert(0, {"role": "system", "content": instruction})
+        # Keep the caller's instructions and their order intact. Some chat
+        # templates accept only one leading system message.
+        first = body["messages"][0]
+        if first["role"] == "system" and isinstance(first.get("content"), str):
+            first["content"] += "\n\n" + instruction
+        else:
+            body["messages"].insert(0, {"role": "system", "content": instruction})
         return body
 
+    def echoes_instructions(self, text):
+        # Avoid treating a short custom label as a substring ban on ordinary prose.
+        prompt = self.image.system_prompt
+        return (
+            text.strip() == prompt
+            or (len(prompt) >= 24 and prompt in text)
+            or STRUCTURED in text
+        )
+
     async def generate(self, args, source):
+        if any(
+            "<generate_image" in value or self.echoes_instructions(value)
+            for value in (args.prompt, args.negative_prompt)
+        ):
+            raise ValueError("Invalid image description.")
         size = (
             self.payload.get("size")
             or self.config.get("allowed_sizes", ["1024x1024"])[0]
@@ -369,7 +412,11 @@ class Chat:
                     self.urls.append(RETRIES[key][1])
                     continue
                 result = await generate_image(
-                    args.prompt, size, self.base, negative_prompt=args.negative_prompt
+                    args.prompt,
+                    size,
+                    self.base,
+                    negative_prompt=args.negative_prompt,
+                    seed=args.seed,
                 )
                 self.urls.append(result.url)
                 if self.key:
@@ -391,7 +438,11 @@ class Chat:
 
     async def standalone(self):
         try:
-            args = ImageArgs(prompt=self.text, count=self.payload.get("n") or 1)
+            args = ImageArgs(
+                prompt=self.text,
+                count=self.payload.get("n") or 1,
+                seed=self.payload.get("seed"),
+            )
         except ValueError as exc:
             raise HTTPException(400, "Invalid image prompt or count.") from exc
         if args.count > self.image.max_images:
@@ -412,6 +463,7 @@ class Chat:
 
     async def execute(self):
         body = self.inject(self.mode)
+        history_start = len(body["messages"])
         errors = []
         prefix = []
         for turn in range(self.image.max_images + 1):
@@ -430,6 +482,7 @@ class Chat:
                     raise
                 self.mode = "structured"
                 body = self.inject(self.mode)
+                history_start = len(body["messages"])
                 reply = await self.infer(self.name, body)
             choice = reply["choices"][0]
             msg = choice["message"]
@@ -446,17 +499,39 @@ class Chat:
             ]
             external = [c for c in calls if c not in internal]
             for field in ("reasoning", "reasoning_content"):
-                if "<generate_image" in str(msg.get(field, "")):
+                reasoning = str(msg.get(field, ""))
+                if "<generate_image" in reasoning or self.echoes_instructions(
+                    reasoning
+                ):
                     msg.pop(field, None)
             text = msg.get("content") or ""
             if not isinstance(text, str):
                 raise HTTPException(502, "Unexpected assistant content.")
+            if self.echoes_instructions(text):
+                raise HTTPException(
+                    502, "The model echoed internal image instructions."
+                )
+            # A command must occupy the assistant turn. Quoted examples,
+            # Markdown, and surrounding prose are never executable.
             blocks = BLOCK.findall(text)
-            clean = BLOCK.sub("", text).split("<generate_image")[0].strip()
+            remainder = BLOCK.sub("", text).strip()
+            clean = remainder.split("<generate_image")[0].strip()
             if not internal and "<generate_image" not in text:
                 if not turn:
                     return reply
                 prefix.append(text)
+                break
+            if (
+                blocks
+                and not internal
+                and remainder
+                and "<generate_image" not in remainder
+            ):
+                msg["content"] = BLOCK.sub("[image invocation omitted]", text)
+                choice.pop("logprobs", None)
+                if not turn:
+                    return reply
+                prefix.append(msg["content"])
                 break
             prefix.append(clean)
             truncated = choice.get("finish_reason") in ("length", "content_filter")
@@ -481,7 +556,7 @@ class Chat:
                     blocks
                     and not internal
                     and self.mode == "structured"
-                    and "<generate_image" not in BLOCK.sub("", text)
+                    and not remainder
                 ):
                     raw = blocks
                 else:
@@ -509,7 +584,7 @@ class Chat:
                     "Image generation failed. Check the image arguments and backend."
                 )
                 results = [{"error": errors[-1]}] * max(1, len(internal))
-            if external:
+            if external or self.image_only:
                 break
             if internal and all(c.get("id") for c in internal):
                 body["messages"].append(
@@ -533,6 +608,9 @@ class Chat:
                     }
                 )
             if errors or len(self.urls) >= self.image.max_images:
+                # Remove our capability instructions together with the tool.
+                history = body["messages"][history_start:]
+                body["messages"] = [*self.messages, *history]
                 body["messages"].append(
                     {
                         "role": "system",
@@ -543,6 +621,8 @@ class Chat:
                     body["tools"] = body["tools"][:-1]
                     if not body["tools"]:
                         body.pop("tools")
+                        body.pop("tool_choice", None)
+                        body.pop("parallel_tool_calls", None)
         content = "\n".join(filter(None, prefix))
         msg["content"] = "\n".join(
             filter(
