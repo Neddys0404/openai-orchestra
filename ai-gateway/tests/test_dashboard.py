@@ -399,3 +399,34 @@ class DashboardTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(other.snapshot()["slots"]["chat"]["custom"])
         await other.apply("chat",None)
         self.assertEqual(ModelManager(self.config).registry.get("chat").engine,"llama.cpp")
+
+    async def test_delete_yaml_model(self):
+        from dashboard.config import document, save
+        data = document(self.manager)
+        data["routes"] = {"chat": {"model": "chat"}, "other": {"model": "remote"}}
+        save(self.manager, data)
+        url = "/api/models/chat/id"
+        self.assertEqual((await self.client.delete(url)).status_code, 401)
+        with patch.object(self.manager, "_listening", return_value=False):
+            await self.control.apply("chat", Profile(path="folder with space/test.gguf"))
+        result = await self.client.delete(url, headers=self.headers)
+        self.assertEqual(result.status_code, 200)
+        self.assertTrue(self.gguf.exists())
+        self.assertNotIn("chat", self.control.snapshot()["slots"])
+        for manager in (self.manager, ModelManager(self.config)):
+            self.assertNotIn("chat", manager.registry.names())
+            self.assertEqual(manager.config["routes"], {"other": {"model": "remote"}})
+            self.assertNotIn("chat", manager.config["dashboard_state"]["originals"])
+
+    async def test_delete_referenced_id_and_unknown_rejected(self):
+        await self.client.put("/api/auto-compact", headers=self.headers,
+            json={"compaction_model_id":"classifier","execution_model_id":"chat"})
+        before = self.config.read_bytes()
+        with patch.object(self.manager, "unload_model", AsyncMock()) as unload:
+            for name in ("classifier","chat","remote","unknown"):
+                result = await self.client.delete(f"/api/models/{name}/id", headers=self.headers)
+                self.assertEqual(result.status_code,409)
+                if name in ("classifier","chat"):
+                    self.assertIn("auto_compact", result.text)
+            unload.assert_not_awaited()
+        self.assertEqual(self.config.read_bytes(),before)

@@ -249,7 +249,8 @@ function controls() {
   $("settings").hidden = !slot;
   $("renameModel").disabled = $("slot").disabled = busy || !slot;
   $("newModel").disabled = busy || !data.files.some((f) => f.path === selected);
-  $("reset").textContent = slot?.created ? "Remove ID" : "Restore original";
+  $("reset").hidden = !slot?.custom || slot.created;
+  $("deleteModel").disabled = busy || !slot;
   const pinned = $("settings").elements.persistent.checked;
   $("pinNote").hidden = !pinned;
   $("settings").elements.idle.readOnly = pinned;
@@ -393,32 +394,28 @@ $("download").onsubmit = async (e) => {
 async function change(action) {
   if (busy) return;
   const name = $("slot").value;
-  const removing = data.slots[name]?.created;
-  if (
-    action === "reset" &&
-    !confirm(
-      removing
-        ? "Remove " + name + " and unload it? Files on disk will be kept."
-        : "Unload " + name + " and restore its original YAML settings?",
-    )
-  )
-    return;
+  if (action === "delete" && !confirm(
+    "Delete model ID “" + name + "” from the gateway and config.yaml? This unloads the model and removes its saved settings and any route with the same name pointing to this model. Model files stay on disk."
+  )) return;
+  if (action === "reset" && !confirm("Unload " + name + " and restore its original YAML settings?")) return;
   const profile = currentProfile();
   busy = true;
   controls();
   renderLibrary(true);
   try {
     const path = "models/" + encodeURIComponent(name);
-    if (action === "reset") await api(path, "DELETE");
+    if (action === "delete") await api(path + "/id", "DELETE");
+    else if (action === "reset") await api(path, "DELETE");
     else if (action === "stop") await api(path + "/stop", "POST");
     else await api(path, "PUT", { profile, load: action === "load" });
     await refresh(true);
-    if (action === "reset") choose();
+    if (action === "reset" || action === "delete") choose();
     toast(
       name +
         " · " +
         {
-          reset: removing ? "ID removed" : "Original restored",
+          delete: "ID deleted",
+          reset: "Original restored",
           save: "Settings saved",
           load: "Model ready",
           stop: "Server unloaded",
@@ -436,6 +433,7 @@ $("settings").onsubmit = (e) => {
   e.preventDefault();
   change(e.submitter.value);
 };
+$("deleteModel").onclick = () => change("delete");
 $("reset").onclick = () => change("reset");
 $("stop").onclick = () => change("stop");
 setInterval(refresh, 2000);

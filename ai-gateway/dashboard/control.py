@@ -190,9 +190,6 @@ class Control:
         state["version"] = 1
         if name in self.saved:
             self.stage_model(data, name, self.manager.models[name])
-        elif name in self.created:
-            data["models"].pop(name)
-            state["created"] = sorted(self.created - {name})
         else:
             data["models"][name] = state["originals"].pop(name)
         save(self.manager, data)
@@ -434,7 +431,49 @@ class Control:
             args += ["--mmproj", str(projectors[0])]
         return replace(base, engine="llama.cpp", start_command=args, basalt={})
 
+    async def delete(self, name, *, created_only=False):
+        m = self.manager
+        async with m._request_lock:
+            if name not in self.original or (created_only and name not in self.created):
+                raise ValueError("Unknown managed model.")
+            data = document(m)
+            routes = data.get("routes", {})
+            if routes.get(name, {}).get("model") == name:
+                del routes[name]
+            blockers = []
+            for section, field in self.references(data, name):
+                owner = next(
+                    (key for key, value in data.items() if value is section), None
+                )
+                if owner is None:
+                    alias = next(
+                        (key for key, value in routes.items() if value is section), None
+                    )
+                    owner = (
+                        f"routes.{alias}" if alias else "dashboard_state.image_original"
+                    )
+                blockers.append(f"{owner}.{field}")
+            if blockers:
+                raise ValueError(
+                    "Reassign before deleting this ID: " + ", ".join(blockers)
+                )
+            del data["models"][name]
+            state = data.get("dashboard_state", {})
+            state.get("originals", {}).pop(name, None)
+            if name in self.created:
+                state["created"] = sorted(self.created - {name})
+            await m.unload_model(name)
+            save(m, data)
+            m.remove_model(name)
+            self.original.pop(name)
+            self.saved.pop(name, None)
+            self.created.discard(name)
+            self.events.add("Deleted model ID " + name)
+
     async def apply(self, name, profile, load=False):
+        # Older dashboards used the reset endpoint to remove newly created IDs.
+        if profile is None and name in self.created:
+            return await self.delete(name, created_only=True)
         m = self.manager
         async with m._request_lock:
             if name not in self.original:
@@ -442,23 +481,6 @@ class Control:
             if profile is None and name not in self.saved:
                 return
             old = m.models[name]
-            if profile is None and name in self.created:
-                if list(self.references(document(m), name)):
-                    raise ValueError(
-                        "Change references to this model before removing it."
-                    )
-                await m.unload_model(name)
-                prior = self.saved.pop(name)
-                try:
-                    self._persist(name)
-                except (ValueError, OSError):
-                    self.saved[name] = prior
-                    raise
-                m.remove_model(name)
-                self.original.pop(name)
-                self.created.remove(name)
-                self.events.add("Removed model ID " + name)
-                return
             new = (
                 self.original[name]
                 if profile is None

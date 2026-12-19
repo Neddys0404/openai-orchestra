@@ -128,6 +128,11 @@ def create_site(control, key):
         await control.apply(name, change.profile, change.load)
         return {"ok": True}
 
+    @site.delete("/api/models/{name}/id")
+    async def delete_id(name: str):
+        await control.delete(name)
+        return {"ok": True}
+
     @site.delete("/api/models/{name}")
     async def reset(name: str):
         await control.apply(name, None)

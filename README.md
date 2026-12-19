@@ -89,7 +89,19 @@ Model settings, Auto Compact and image settings write directly to the active YAM
 
 ### Add IDs and keep a model loaded
 
-Choose a file and its launch settings, then click **Add ID**. Enter a unique public name such as `qwen4-code`. New IDs appear in `GET /v1/models` immediately and can be selected directly by clients. They use a free internal loopback port in the range 18100–18199. Existing routes stay unchanged. **Remove ID** unloads and unregisters a dashboard-created ID without deleting its weights. IDs defined in YAML retain the **Restore original** action.
+Choose a file and its launch settings, then click **Add ID**. Enter a unique public name such as `qwen4-code`. New IDs appear in `GET /v1/models` immediately and can be selected directly by clients. They use a free internal loopback port in the range 18100–18199. Existing routes stay unchanged.
+
+### Delete a model ID
+
+1. Open **Overview → Launch settings** and select the **API model ID**.
+2. Click **Delete ID** and confirm the name. This works for managed local models defined in YAML or added through the dashboard.
+3. If the dashboard lists dependencies, reassign them before retrying. Check Auto Compact, image intent detection, prompt refinement and route aliases. For example, select and save a different compaction model before deleting the current one.
+
+The gateway waits for active requests to finish, unloads the managed server and removes the ID from `/v1/models` and `config.yaml`. It also removes the saved launch settings, restore point and any route with the same name that points to that ID. Update clients that use the deleted ID.
+
+**Model files stay on disk.** You can register the weights again with **Add ID**. To free memory while keeping the ID, use the square stop button. To revert launch edits for a YAML-defined ID, use **Restore original**.
+
+### Keep a model loaded
 
 Enable **Keep model loaded** and click **Save & load** to keep that ID in memory beyond the idle timeout. **Save** alone waits for the first request. A pinned GPU model can block other GPU launches. Use the square stop button to free memory or turn off persistence and save. GPU image jobs and shutdown still release pinned models. Persistence saves the setting across restarts and weights load on demand.
 
