@@ -1,6 +1,6 @@
 # OpenAI Orchestra
 
-OpenAI Orchestra gives clients one OpenAI-compatible API for local **llama.cpp**, local **Basalt** and **remote** models. Clients can choose a model directly or let a classifier route chat requests. Orchestra starts managed servers on demand, queues requests and releases GPU resources when switching models or generating images.
+OpenAI Orchestra gives clients one OpenAI-compatible API for local **llama.cpp**, local **Basalt** and **remote** models. Clients can choose a model directly or use Auto Compact Mode with a fixed execution model. Orchestra starts managed servers on demand, queues requests and releases GPU resources when switching models or generating images.
 
 [Quick start](#quick-start) · [Dashboard](#model-dashboard) · [Engine selection](#choose-an-engine-in-configyaml) · [Routing](#switch-engines-without-changing-clients) · [Basalt installation](#install-basalt-and-qwen4) · [API](#use-the-api) · [Images](#image-generation) · [Docker](#docker) · [Services](#persistent-services) · [Troubleshooting](#troubleshooting)
 
@@ -15,7 +15,7 @@ test -e ai-gateway/config.yaml || cp ai-gateway/config_example.yaml ai-gateway/c
 export AI_GATEWAY_API_KEY="$(ai-gateway/.venv/bin/python -c 'import secrets; print(secrets.token_urlsafe(32))')"
 ```
 
-**Edit `ai-gateway/config.yaml` before starting.** The [full template](ai-gateway/config_example.yaml) includes example host paths and enables image generation. If you only need text, use the example below or disable `image_generation.enabled` and `prompt_refiner.enabled`, remove the `image_gen` route and remove its label from `gateway.classifier_labels`. Enabled image paths are checked at startup.
+**Edit `ai-gateway/config.yaml` before starting.** The [full template](ai-gateway/config_example.yaml) includes example host paths and enables image generation. If you only need text, use the example below or disable `image_generation.enabled` and `prompt_refiner.enabled`. Enabled image paths are checked at startup.
 
 Start one worker. Keep the same API key available to your client. The command runs in the foreground.
 
@@ -135,12 +135,21 @@ gateway:
   request_timeout: 600
   idle_timeout_seconds: 600
   max_concurrent_requests: 10
-  classifier_model: classifier
-  classifier_timeout: 20
-  classifier_labels: [chat, coder]
+
+auto_compact:
+  enabled: true
+  compaction_model_id: classifier
+  execution_model_id: local-chat
+  min_prompt_tokens: 128
+  temperature: 0.1
+  timeout_seconds: 30
+  fallback_to_original: true
+  debug_logging: false
+  # system_prompt: "Override prompts/compact.txt here."
 
 models:
   classifier:
+    cpu_only: true
     engine: llama.cpp
     endpoint: http://127.0.0.1:9000/v1
     persistent: true
@@ -193,13 +202,11 @@ models:
 routes:
   chat:
     model: local-chat
-    keywords: []
   coder:
     model: qwen4-basalt
-    keywords: [code, firmware, esp32, stm32, python, docker]
 ```
 
-For **one model without automatic routing**, keep the gateway authentication settings and the desired model entry. Remove `routes` and all three `classifier_*` settings. Send the exact model ID on each request. Avoid naming the only model `chat` because the default classifier ID is `chat` and the classifier is hidden from discovery.
+For a single model, set both Auto Compact IDs to its registered ID. Set `enabled: false` to skip compaction.
 
 For **llama.cpp**, install [llama-server](https://github.com/ggml-org/llama.cpp/tree/master/tools/server) or use the supplied Docker builds. Prefer a list of strings for `start_command`. Use absolute paths in lists because the shell does not expand `~` or `$HOME`. Legacy string commands run in a shell. Keep the server in the foreground.
 
@@ -209,7 +216,7 @@ For **remote servers**, the default health probe appends `/models` to the endpoi
 
 In the example, a chat request with `"model":"coder"` uses Basalt. Change only **`routes.coder.model`** and restart the gateway to switch that route.
 
-| Value of `routes.coder.model` | Destination for `coder` and automatically classified coding requests |
+| Value of `routes.coder.model` | Destination for `coder` |
 | --- | --- |
 | `qwen4-basalt` | Basalt with upstream alias `qwen4` |
 | `local-chat` | Local llama.cpp server |
@@ -217,7 +224,13 @@ In the example, a chat request with `"model":"coder"` uses Basalt. Change only *
 
 To switch **per request** without restarting, send `local-chat`, `qwen4-basalt` or `remote-chat` directly. Use distinct names for routes and models because chat resolves route names first. Legacy text completions require a registry ID directly.
 
-For chat, `auto`, `gateway` or an omitted model asks the classifier to choose a route. The classifier must first become available. If the classification call fails or returns an unknown label, keyword fallback checks user messages in route order, then uses `chat` or the first route. If configured, `classifier_labels` must match the route names exactly. A remote classifier receives conversation context.
+### Auto Compact Mode and migration
+
+Chat requests using `auto`, `gateway` or no model go to `execution_model_id`. For an eligible final user turn, only its text goes to `compaction_model_id` first. Both fields take registered IDs. Dashboard **Settings → Auto Compact Mode** lists local and remote text models. Set `text_generation: false` on incompatible entries. Dashboard overrides persist in `auto_compact.json` in the dashboard state directory and load when the dashboard starts.
+
+Existing YAML works without a rewrite. Set both IDs explicitly before upgrading if the destination matters. In their absence, Orchestra uses `routes.chat.model` or the first registered non-classifier model for execution and the old `gateway.classifier_model` or execution model for compaction. Remove unused classifier labels, timeouts, route keywords and the optional `image_gen` route. Route names still work as explicit aliases. The supplied [compaction prompt](ai-gateway/prompts/compact.txt) can be edited in Settings or overridden with `auto_compact.system_prompt`.
+
+Token thresholds and reductions are estimates. Code-like input and multiple text parts bypass compaction. Check the compactor’s fidelity on your workload. A timeout includes startup. Failed or invalid compaction falls back to the original unless `fallback_to_original: false`. A remote compactor receives user text. Switching models can add latency even when the prompt shrinks. Enable debug logging to see estimates, timings and fallback events.
 
 ### Lifecycle and resource management
 
@@ -225,7 +238,7 @@ For chat, `auto`, `gateway` or an omitted model asks the classifier to choose a 
 - `startup_timeout` limits model startup. `timeout` sets the upstream request timeout and defaults to `gateway.request_timeout`. Timeouts are in seconds.
 - The chat and completion semaphore limits admitted requests. One shared lock serializes inference and image jobs. Streams retain the lock through completion or disconnect.
 - A new managed launch stops other nonpersistent servers first. Idle checks run every five seconds. Per-model `idle_timeout_seconds` overrides the gateway setting. Graceful shutdown stops owned process groups. Externally started servers remain under operator control.
-- A persistent CPU classifier on a separate port stays warm after first use during normal switching. Persistent GPU models can prevent another model from fitting. A persistent Basalt process blocks other managed answer-model launches. Image generation releases all owned models, including the classifier.
+- Set `cpu_only: true` for a CPU compactor on a separate port to hide CUDA devices and avoid evicting the GPU model on launch. Set `persistent: true` to keep it warm. Persistent GPU models can prevent another model from fitting. A persistent Basalt process blocks other managed answer-model launches. GPU image jobs release all owned models. CPU-only jobs keep them loaded.
 
 ## Install Basalt and Qwen4
 
@@ -296,13 +309,13 @@ PY
 
 | Endpoint | Behavior |
 | --- | --- |
-| `GET /v1/models` | Lists configured IDs except the classifier, plus `auto` and enabled image IDs. Route aliases are not added separately. |
-| `POST /v1/chat/completions` | Chat, automatic routing and optional SSE streaming. Support for tools, schemas and multimodal input depends on the selected engine and model. |
+| `GET /v1/models` | Lists registered IDs, plus `auto` and enabled image IDs. Route aliases are not added separately. |
+| `POST /v1/chat/completions` | Chat, Auto Compact Mode, universal images and optional SSE streaming. Support for tools, schemas and multimodal input depends on the selected engine and model. |
 | `POST /v1/completions` | Legacy text completion with a string prompt, explicit registry ID and optional streaming or `suffix`. |
 | `POST /v1/images/generations` | Direct image generation using the configured diffusion runtime. |
 | `GET /health` | Gateway status, model state, managed processes and request activity. |
 | `GET /health/metrics` | Request count and uptime in JSON. |
-| `GET /health/readiness` | Checks the configured classifier and image configuration. A cold classifier can return 503 until first use. |
+| `GET /health/readiness` | Validates the image runtime without loading chat models. |
 
 Send a stable, unique `X-Session-ID` header on chat requests to reuse conversation context. Use a different ID per conversation. The gateway stores sessions under `gateway.session_directory` (default `ai-gateway/sessions`) and keeps `gateway.max_recent_messages` recent messages (default 20). Protect these files like chat history.
 
@@ -318,7 +331,22 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
 
 The direct endpoint runs one job without classification or refinement. The default output is `b64_json`. Signed URLs work without a bearer token until expiration (300 seconds by default). Treat them as private. Set `image_generation.base_url` to the public origin behind a proxy. Signing uses `signed_url_secret` or the gateway API key. Choose the advertised image ID or an alias such as `gpt-image-1` in your client's image settings.
 
-For images through chat, use `auto` with the template's `image_gen` route and classifier label. Its model must be a registered text model. The optional refiner uses `prompt_refiner.model` and [the system prompt](ai-gateway/prompts/image_prompt_refiner.txt). Set `fallback_to_original_prompt: false` to fail if refinement fails. Chat returns a link to the generated image.
+### Universal images through chat
+
+With `image_generation.enabled` and `universal` enabled, any registered chat model or route can return signed links. The image model selector shows the one configured sd-cli runtime. The first allowed size is the default. `max_images` limits both invocations and total images per chat request (1–8). The direct Images API remains single-image. Disabling `universal` leaves that API available.
+
+```bash
+curl -sS "$base/v1/chat/completions" -H "$auth" -H 'Content-Type: application/json' \
+  -H 'Idempotency-Key: city-preview-1' \
+  -d '{"model":"auto","messages":[{"role":"user","content":"Generate an image of a futuristic city"}]}'
+curl -N "$base/v1/chat/completions" -H "$auth" -H 'Content-Type: application/json' \
+  -d '{"model":"coder","stream":true,"messages":[{"role":"user","content":"Build a webpage and generate a hero image for it"}]}'
+```
+
+- `intent_detection` uses English request patterns for standalone image tasks. Set `detection_model_id` to consult a text model on candidates. The optional `prompt_refiner` still prepares standalone requests. Mixed tasks go through the execution model.
+- `model_initiated` injects [image instructions](ai-gateway/prompts/image.txt) and handles assistant calls to `generate_image`. The tool accepts `prompt`, optional `negative_prompt`, paired `width` and `height`, and `count`. In `automatic` mode native tools are preferred. Set `supports_tools: false` on a model for [structured calls](ai-gateway/prompts/structured.txt), or force `native` or `structured` globally. Calls with client-owned `generate_image`, forced tool choices, explicit response formats or multiple text choices bypass internal tool injection.
+- Image-capable streams buffer model turns and emit SSE keepalives before delivering the final deltas. Other streams pass through. Usage reflects the final model response. Signed links can reach a remote execution model during resumption. Debug job logs may contain prompts.
+- Reuse an `Idempotency-Key` with the same chat payload and credentials on retries. Successful links are cached in memory for up to four minutes within their signing lifetime (256 entries, single gateway process). Restarting clears this cache.
 
 ### Experimental local tools
 
@@ -401,7 +429,7 @@ Before upgrading, record `git rev-parse HEAD` and back up the private YAML outsi
 | Startup reports a missing image file | Fix the template paths or disable image generation before starting the gateway. |
 | 401 or upstream authentication failure | Compare the client's bearer key with the gateway key. Check the model's separate `api_key_env` in the running service. |
 | 400 for an unknown model | Check `GET /v1/models`. Use the public registry ID for legacy completions. |
-| 503 or slow cold starts | Check `GET /health`, startup timeout, executable permissions and server logs. Verify the classifier can start for automatic routing. |
+| 503 or slow cold starts | Check `GET /health`, startup timeout, executable permissions and server logs. Check both Auto Compact model IDs. |
 | Basalt responds but stays unavailable | Compare the configured alias with the loaded model and check the loading and sleep states. Verify the pack and run `basalt doctor`. |
 | Memory remains allocated | Check managed PIDs, persistent models, active streams and separately started servers. Stop external servers through their own service manager. |
 | No GPU in Docker | Confirm host GPU access, toolkit configuration and selection of the GPU Compose file. |

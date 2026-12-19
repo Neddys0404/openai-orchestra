@@ -92,7 +92,6 @@ class RouterManagerTests(unittest.TestCase):
         manager = RouterManager(
             {"chat": {"model": "chat-model"}, "coder": {"model": "coder-model"}},
             registry,
-            "classifier",
         )
 
         self.assertEqual(manager.resolve_model("chat"), "chat-model")

@@ -1,0 +1,552 @@
+"""Chat stages run inside one gateway admission. Internal calls bypass routing."""
+
+import asyncio
+import hashlib
+import json
+import logging
+import re
+import time
+from collections import OrderedDict
+from copy import deepcopy
+from typing import Annotated
+
+import httpx
+from fastapi import HTTPException
+from pydantic import BaseModel, ConfigDict, Field
+
+from api.images import generate_image
+from llm.prompt_refiner import ImagePromptRefiner
+from managers.router_manager import AUTO, STRUCTURED, settings, text_models
+
+logger = logging.getLogger("api.openai")
+Dimension = Annotated[int, Field(ge=64, le=4096, multiple_of=8)]
+
+
+class ImageArgs(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", str_strip_whitespace=True)
+    prompt: str = Field(min_length=1, max_length=8000)
+    negative_prompt: str = Field(default="", max_length=2000)
+    width: Dimension | None = None
+    height: Dimension | None = None
+    count: int = Field(1, ge=1, le=8)
+
+
+TOOL = {
+    "type": "function",
+    "function": {
+        "name": "generate_image",
+        "description": "Generate an original image or visual asset required for the user's request. Describe the scene in detail.",
+        "parameters": ImageArgs.model_json_schema(),
+    },
+}
+BLOCK = re.compile(r"<generate_image>(.*?)</generate_image>", re.S)
+VISUAL = r"images?|illustrations?|photos?|pictures?|drawings?|logos?|textures?|artwork|pixel[- ]art|posters?|wallpapers?|icons?|portraits?|diagrams?|banners?|graphics?|visuals?|assets?|paintings?|renders?"
+RENDER = r"draw|paint|sketch|illustrate|render"
+NEGATIVE = re.compile(
+    r"\b(?:do not|don't|never|without|avoid|no)\b.{0,60}\b(?:generate|generating|create|creating|draw|images?|artwork|pictures?)\b|\b(?:image|art|generation|diffusion) prompts?\b|\b(?:explain|describe|analyse|analyze|interpret|how (?:to|do|does))\b",
+    re.I,
+)
+MIXED = re.compile(
+    r"\b(?:html|web ?(?:site|page)|report|write|code|implement|essay|article|also|then|and (?:generate|create|build|design|make|draw|give|provide))\b",
+    re.I,
+)
+
+
+def intent(text):
+    """Conservative speech-act rules. Ambiguous requests stay with the LLM."""
+    if re.search(
+        r"\b(?:do not|don’t|don't|never|no|avoid)\b.{0,60}\b(?:generate|create|draw|images?|pictures?|artwork)\b",
+        text,
+        re.I,
+    ):
+        return "exclude"
+    if re.search(
+        r"\b(?:prompt|prompts) (?:for|to)\b|\b(?:image|logo|drawing|art|illustration|photo) (?:generation )?(?:prompt|generator|api|tutorial|description|caption|url|tag|component|placeholder|tool|function)\b",
+        text,
+        re.I,
+    ):
+        return "exclude"
+    value = re.sub(
+        r"^(?:(?:can|could|would|will) you |please |i(?:'d like| want| need) (?:you to )?)*",
+        "",
+        text.strip().lower(),
+    )
+    if NEGATIVE.search(value) and not re.search(
+        r"\band (?:generate|draw|create)\b", value
+    ):
+        return "exclude"
+    if MIXED.search(value) or re.search(
+        r"[.!?]\s+\w|\band (?:explain|describe|list|tell|include (?:a )?caption)\b",
+        value,
+    ):
+        return "mixed"
+    if re.match(
+        rf"^(?:(?:{RENDER})\b|(?:make|generate|design|create|produce)\b[^.!?\n]{{0,70}}?\b(?:{VISUAL})\b)",
+        value,
+    ):
+        return "direct"
+    return "uncertain" if re.search(rf"\b(?:{VISUAL}|{RENDER})\b", value) else "text"
+
+
+def tokens(text):
+    # Portable approximation for engines without a tokenizer endpoint.
+    return len(re.findall(r"\w{1,5}|[^\w\s]", text))
+
+
+def validate_compact(original, result):
+    # Keep literal spans intact even when the surrounding prose changes.
+    protected = re.findall(
+        r"`[^`]+`|https?://\S+|(?<!\S)\S*[/\\]\S+|\b\d+(?:\.\d+)?(?:%|\s?[A-Za-z]{1,3}\b)?|\b\w+_\w+|\b[a-z]+[A-Z]\w*|\b(?:never|not|without|except|don't)\b",
+        original,
+    )
+    if (
+        not result
+        or len(result) > len(original)
+        or tokens(result) > tokens(original)
+        or any(x not in result for x in set(protected))
+        or set(re.findall(r"\d+(?:\.\d+)?", result))
+        != set(re.findall(r"\d+(?:\.\d+)?", original))
+        or re.search(
+            r"<generate_image|^(?:sure[!,]|here(?: is|'s)|compacted prompt:)",
+            result,
+            re.I,
+        )
+    ):
+        raise ValueError("Invalid compaction")
+
+
+# Single worker, serialized by ModelManager. Store only signed links and hashes.
+RETRIES = OrderedDict()
+
+
+class Chat:
+    def __init__(self, manager, router, client, payload, request):
+        self.manager, self.router, self.client = manager, router, client
+        self.auto, self.image = settings(manager)
+        self.config = manager.config.get("image_generation", {})
+        self.payload = deepcopy(payload)
+        self.messages = self.payload["messages"]
+        self.last = self.messages[-1]
+        self.parts = self.last.get("content") if self.last["role"] == "user" else None
+        self.text = (
+            self.parts
+            if isinstance(self.parts, str)
+            else "\n".join(
+                x["text"]
+                for x in self.parts or []
+                if x.get("type") == "text" and isinstance(x.get("text"), str)
+            )
+        )
+        self.base = str(request.base_url)
+        self.key = request.headers.get("idempotency-key")
+        self.digest = (
+            hashlib.sha256(
+                json.dumps(
+                    [
+                        self.base,
+                        request.headers.get("authorization"),
+                        self.key,
+                        payload,
+                    ],
+                    sort_keys=True,
+                ).encode()
+            ).digest()
+            if self.key
+            else None
+        )
+        self.alias = payload.get("model") in AUTO
+        self.name = (
+            self.auto.execution_model_id
+            if self.alias
+            else router.resolve_model(payload["model"])
+        )
+        self.direct = False
+        self.mode = None
+        self.urls = []
+        self.seen = set()
+
+    def check(self, name):
+        if name not in text_models(self.manager):
+            raise ValueError("Select a registered text model for orchestration.")
+
+    async def infer(self, name, body):
+        self.check(name)
+        endpoint = await self.manager.get_endpoint(name)
+        timeout = self.manager.registry.get(name).timeout
+        return await asyncio.wait_for(
+            self.client.completion(
+                endpoint, {**body, "model": name, "stream": False}, timeout
+            ),
+            timeout,
+        )
+
+    async def internal(self, name, instruction, text, temperature):
+        reply = await self.infer(
+            name,
+            {
+                "messages": [
+                    {"role": "system", "content": instruction},
+                    {"role": "user", "content": text},
+                ],
+                "temperature": temperature,
+                "n": 1,
+            },
+        )
+        choice = reply["choices"][0]
+        msg = choice["message"]
+        if (
+            choice.get("finish_reason") not in (None, "stop")
+            or msg.get("tool_calls")
+            or msg.get("refusal")
+        ):
+            raise ValueError("Invalid internal response")
+        return msg["content"].strip()
+
+    async def compact(self):
+        cfg = self.auto
+        if not cfg.enabled or not self.text.strip():
+            return
+        # Unmarked source code is hard to segment safely. Keep the whole turn.
+        if re.search(
+            r"(?m)^\s*(?:def |class |function |import |from \S+ import |#include |const |let |var |\w+\s*=)|[{};]|\x60\x60\x60",
+            self.text,
+        ):
+            return
+        target = self.last
+        key = "content"
+        if isinstance(self.parts, list):
+            texts = [p for p in self.parts if p.get("type") == "text"]
+            if len(texts) != 1:
+                return
+            target, key = texts[0], "text"
+        before = tokens(self.text)
+        if before < cfg.min_prompt_tokens:
+            return
+        start = time.monotonic()
+        fallback = False
+        try:
+            result = await asyncio.wait_for(
+                self.internal(
+                    cfg.compaction_model_id,
+                    cfg.system_prompt,
+                    self.text,
+                    cfg.temperature,
+                ),
+                cfg.timeout_seconds,
+            )
+            validate_compact(self.text, result)
+            target[key] = result
+        except Exception as exc:
+            fallback = True
+            if not cfg.fallback_to_original:
+                raise HTTPException(502, "Prompt compaction failed.") from exc
+        finally:
+            after = tokens(target[key])
+            if cfg.debug_logging or fallback:
+                logger.info(
+                    "Orchestration %s",
+                    f"estimated_tokens={before}->{after} reduction={100 * (before - after) / max(1, before):.2f}% compact={cfg.compaction_model_id} execution={self.name} duration={time.monotonic() - start:.3f}s fallback={fallback}",
+                )
+
+    async def prepare(self):
+        cfg = self.image
+        p = self.payload
+        enabled = self.config.get("enabled") and cfg.universal
+        safe = (
+            enabled
+            and self.text.strip()
+            and not any("<generate_image" in str(m) for m in self.messages)
+            and not any(
+                m["role"] in ("system", "developer")
+                and re.search(
+                    r"(?i)\b(?:do not|never|don't) (?:generate|create|draw) (?:any )?images?\b",
+                    str(m.get("content")),
+                )
+                for m in self.messages
+            )
+            and not p.get("response_format")
+            and p.get("tool_choice") in (None, "auto")
+            and not any(
+                isinstance(t.get("function"), dict)
+                and t["function"].get("name") == "generate_image"
+                for t in p.get("tools") or []
+                if isinstance(t, dict)
+            )
+        )
+        kind = intent(self.text) if safe else "exclude"
+        if cfg.debug_logging:
+            logger.info("Orchestration %s", f"image_intent={kind} request={self.name}")
+        if (
+            safe
+            and cfg.intent_detection
+            and (isinstance(self.parts, str) or len(self.parts) == 1)
+            and not p.get("tools")
+        ):
+            if cfg.detection_model_id and kind in ("direct", "uncertain"):
+                try:
+                    label = await asyncio.wait_for(
+                        self.internal(
+                            cfg.detection_model_id,
+                            "Reply IMAGE only for a standalone request to generate an original image. Reply TEXT for explanations, prompts, analysis, exclusions or mixed deliverables.",
+                            self.text,
+                            0,
+                        ),
+                        15,
+                    )
+                    kind = "direct" if label == "IMAGE" else "text"
+                except Exception:
+                    logger.info(
+                        "Orchestration %s",
+                        "Intent detector unavailable, using local rules",
+                    )
+            if (
+                kind == "direct"
+                and len(
+                    [
+                        m
+                        for m in self.messages
+                        if m["role"] not in ("system", "developer")
+                    ]
+                )
+                == 1
+            ):
+                self.direct = True
+                return
+        self.check(self.name)
+        p["model"] = self.name
+        if self.alias:
+            await self.compact()
+        if safe and kind != "exclude" and cfg.model_initiated and p.get("n", 1) == 1:
+            self.mode = cfg.invocation_mode
+            if self.mode == "automatic":
+                self.mode = (
+                    "native"
+                    if self.manager.config["models"]
+                    .get(self.name, {})
+                    .get("supports_tools", True)
+                    else "structured"
+                )
+
+    def inject(self, mode):
+        body = deepcopy(self.payload)
+        body.pop("stream_options", None)
+        instruction = (
+            self.image.system_prompt
+            + "\nAllowed sizes: "
+            + ", ".join(self.config.get("allowed_sizes", ["1024x1024"]))
+        )
+        if mode == "native":
+            body["tools"] = [*(body.get("tools") or []), TOOL]
+        else:
+            instruction += "\n" + STRUCTURED
+        body["messages"].insert(0, {"role": "system", "content": instruction})
+        return body
+
+    async def generate(self, args, source):
+        size = (
+            self.payload.get("size")
+            or self.config.get("allowed_sizes", ["1024x1024"])[0]
+        )
+        if args.width is not None or args.height is not None:
+            size = f"{args.width}x{args.height}"
+        if (
+            not re.fullmatch(r"[1-9]\d{1,3}x[1-9]\d{1,3}", size)
+            or any(not 64 <= int(v) <= 4096 or int(v) % 8 for v in size.split("x"))
+            or size not in self.config.get("allowed_sizes", ["1024x1024"])
+            or args.count + len(self.urls) > self.image.max_images
+        ):
+            raise ValueError("Unsupported image size or count")
+        if args.prompt in self.seen:
+            raise ValueError("Duplicate image")
+        self.seen.add(args.prompt)
+        start = time.monotonic()
+        old = len(self.urls)
+        try:
+            for _ in range(args.count):
+                key = (self.digest, len(self.urls))
+                now = time.monotonic()
+                if self.key and key in RETRIES and RETRIES[key][0] > now:
+                    self.urls.append(RETRIES[key][1])
+                    continue
+                result = await generate_image(
+                    args.prompt, size, self.base, negative_prompt=args.negative_prompt
+                )
+                self.urls.append(result.url)
+                if self.key:
+                    RETRIES[key] = (
+                        time.monotonic()
+                        + min(240, int(self.config.get("signed_url_ttl_seconds", 300))),
+                        result.url,
+                    )
+                    if len(RETRIES) > 256:
+                        RETRIES.popitem(last=False)
+            return self.urls[old:]
+        finally:
+            n = len(self.urls) - old
+            if self.image.debug_logging or n != args.count:
+                logger.info(
+                    "Orchestration %s",
+                    f"image_detected=true source={source} request={self.name} image={self.config.get('model')} duration={time.monotonic() - start:.3f}s generated={n} success={n == args.count}",
+                )
+
+    async def standalone(self):
+        try:
+            args = ImageArgs(prompt=self.text, count=self.payload.get("n") or 1)
+        except ValueError as exc:
+            raise HTTPException(400, "Invalid image prompt or count.") from exc
+        if args.count > self.image.max_images:
+            raise HTTPException(400, "Too many images requested.")
+        cfg = self.manager.config.get("prompt_refiner", {})
+        if cfg.get("enabled"):
+            try:
+                name = self.router.resolve_model(cfg["model"])
+                endpoint = await self.manager.get_endpoint(name)
+                args.prompt = await ImagePromptRefiner(cfg, self.client).refine(
+                    endpoint, self.text, self.manager.registry.get(name).timeout, name
+                )
+            except Exception as exc:
+                if not cfg.get("fallback_to_original_prompt", True):
+                    raise HTTPException(502, "Image prompt refinement failed.") from exc
+        await self.generate(args, "intent")
+        return self.urls
+
+    async def execute(self):
+        body = self.inject(self.mode)
+        errors = []
+        prefix = []
+        for turn in range(self.image.max_images + 1):
+            try:
+                reply = await self.infer(self.name, body)
+            except (httpx.HTTPError, RuntimeError, TimeoutError, ValueError) as exc:
+                if turn:
+                    errors.append("Could not resume text generation.")
+                    break
+                if (
+                    not isinstance(exc, httpx.HTTPStatusError)
+                    or self.mode != "native"
+                    or self.image.invocation_mode != "automatic"
+                    or exc.response.status_code not in (400, 422)
+                ):
+                    raise
+                self.mode = "structured"
+                body = self.inject(self.mode)
+                reply = await self.infer(self.name, body)
+            choice = reply["choices"][0]
+            msg = choice["message"]
+            calls = msg.get("tool_calls") or []
+            if not isinstance(calls, list) or not all(
+                isinstance(c, dict) and isinstance(c.get("function"), dict)
+                for c in calls
+            ):
+                raise HTTPException(502, "Malformed assistant tool calls.")
+            internal = [
+                c
+                for c in calls
+                if c.get("function", {}).get("name") == "generate_image"
+            ]
+            external = [c for c in calls if c not in internal]
+            for field in ("reasoning", "reasoning_content"):
+                if "<generate_image" in str(msg.get(field, "")):
+                    msg.pop(field, None)
+            text = msg.get("content") or ""
+            if not isinstance(text, str):
+                raise HTTPException(502, "Unexpected assistant content.")
+            blocks = BLOCK.findall(text)
+            clean = BLOCK.sub("", text).split("<generate_image")[0].strip()
+            if not internal and "<generate_image" not in text:
+                if not turn:
+                    return reply
+                prefix.append(text)
+                break
+            prefix.append(clean)
+            truncated = choice.get("finish_reason") in ("length", "content_filter")
+            msg["content"] = clean
+            for field in ("reasoning", "reasoning_content"):
+                msg.pop(field, None)
+            choice.pop("logprobs", None)
+            if external:
+                msg["tool_calls"] = external
+            else:
+                msg.pop("tool_calls", None)
+                choice["finish_reason"] = "stop"
+            if turn >= self.image.max_images or errors:
+                errors.append("Additional image invocation blocked.")
+                break
+            try:
+                if msg.get("role") != "assistant" or truncated:
+                    raise ValueError()
+                if internal and self.mode == "native" and "<generate_image" not in text:
+                    raw = [c["function"]["arguments"] for c in internal]
+                elif (
+                    blocks
+                    and not internal
+                    and self.mode == "structured"
+                    and "<generate_image" not in BLOCK.sub("", text)
+                ):
+                    raw = blocks
+                else:
+                    raise ValueError()
+                if len(raw) > self.image.max_images:
+                    raise ValueError()
+                args = [ImageArgs.model_validate_json(item) for item in raw]
+                if sum(a.count for a in args) + len(self.urls) > self.image.max_images:
+                    raise ValueError()
+                results = [
+                    await self.generate(
+                        a, "model_tool_call" if internal else "structured"
+                    )
+                    for a in args
+                ]
+            except (
+                ValueError,
+                TypeError,
+                KeyError,
+                HTTPException,
+                RuntimeError,
+                OSError,
+            ):
+                errors.append(
+                    "Image generation failed. Check the image arguments and backend."
+                )
+                results = [{"error": errors[-1]}] * max(1, len(internal))
+            if external:
+                break
+            if internal and all(c.get("id") for c in internal):
+                body["messages"].append(
+                    {**msg, "role": "assistant", "tool_calls": internal}
+                )
+                for call, result in zip(internal, results):
+                    body["messages"].append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": call["id"],
+                            "content": json.dumps(result),
+                        }
+                    )
+            else:
+                if clean:
+                    body["messages"].append({"role": "assistant", "content": clean})
+                body["messages"].append(
+                    {
+                        "role": "system",
+                        "content": "Image generation result: " + json.dumps(results),
+                    }
+                )
+            if errors or len(self.urls) >= self.image.max_images:
+                body["messages"].append(
+                    {
+                        "role": "system",
+                        "content": "Finish remaining work with these results. Do not request more images or claim failed images succeeded.",
+                    }
+                )
+                if self.mode == "native":
+                    body["tools"] = body["tools"][:-1]
+                    if not body["tools"]:
+                        body.pop("tools")
+        content = "\n".join(filter(None, prefix))
+        msg["content"] = "\n".join(
+            filter(
+                None, [content, *errors, *(u for u in self.urls if u not in content)]
+            )
+        )
+        return reply

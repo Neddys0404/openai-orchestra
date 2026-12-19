@@ -167,9 +167,10 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(data.endswith(b"[DONE]\n\n"))
 
     async def test_auto(self):
-        router = RouterManager({"coder": {"model": "b"}}, self.m.registry, "cpu")
-        router.classifier.classify = AsyncMock(return_value="coder")
-        self.assertEqual(await router.choose_model("auto", []), ("b", "coder"))
+        router = RouterManager({"coder": {"model": "b"}}, self.m.registry)
+        with self.assertRaises(ValueError):
+            router.resolve_model("auto")
+        self.assertEqual(router.resolve_model("coder"), "b")
 
     async def test_switch_and_image_release(self):
         m = self.m
@@ -194,6 +195,11 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
             await m.ensure_ready("r")
             await m.ensure_ready("b")
             async with m._request_lock:
+                m.config["image_generation"] = {"cpu_only": True}
+                before = m._processes.copy()
+                await m.release_models_for_image_generation()
+                self.assertEqual(before, m._processes)
+                m.config["image_generation"]["cpu_only"] = False
                 await m.release_models_for_image_generation()
             self.assertFalse(m._processes)
 
@@ -287,7 +293,7 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
 
         m = self.m
         self.pack.unlink()
-        router = RouterManager({}, m.registry, "cpu")
+        router = RouterManager({}, m.registry)
         with (
             patch.object(openai, "model_manager", m),
             patch.object(openai, "router_manager", router),

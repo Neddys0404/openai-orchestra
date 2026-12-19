@@ -8,7 +8,9 @@ import re
 import tempfile
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import ConfigDict, Field, field_validator
+
+from managers.router_manager import ImageRouting, text_models
 
 
 def state_directory():
@@ -64,7 +66,7 @@ def rotate_key(control, secret, admin):
     control.events.add("Client API key rotated")
 
 
-class ImageParameters(BaseModel):
+class ImageParameters(ImageRouting):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     steps: int = Field(40, ge=1, le=500)
     cfg_scale: float = Field(2.5, ge=0, le=100)
@@ -100,6 +102,7 @@ SAMPLERS = "euler euler_a heun dpm2 dpm++2s_a dpm++2m dpm++2mv2 ipndm ipndm_v lc
 
 class ImageSettings:
     def __init__(self, manager, directory):
+        self.manager = manager
         self.config = manager.config.get("image_generation", {})
         self.original = self.config.copy()
         self.path = directory / "images.json"
@@ -124,7 +127,7 @@ class ImageSettings:
     def restore(self):
         if self.config.get("enabled") and self.path.exists():
             params = ImageParameters.model_validate_json(self.path.read_text())
-            self.config.update(params.model_dump())
+            self.config.update(params.model_dump(exclude_unset=True))
 
     def update(self, params):
         if not self.config.get("enabled"):
@@ -134,6 +137,8 @@ class ImageSettings:
             self.config.clear()
             self.config.update(self.original)
             return
+        if params.detection_model_id and params.detection_model_id not in text_models(self.manager):
+            raise ValueError("Unknown detection model.")
         if params.sampling_method not in self.snapshot()["samplers"]:
             raise ValueError("Unsupported sampler.")
         values = params.model_dump()

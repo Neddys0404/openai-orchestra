@@ -1,32 +1,87 @@
-from __future__ import annotations
+"""Fixed destinations and dashboard-visible orchestration options."""
 
-from typing import Any
+from pathlib import Path
+from typing import Literal
 
-from llm.classifier import LLMClassifier
-from models.registry import ModelRegistry
+from pydantic import BaseModel, ConfigDict, Field
+
+AUTO = {"auto", "gateway", None, ""}
+
+
+def prompt(name):
+    return (Path(__file__).parents[1] / "prompts" / f"{name}.txt").read_text().strip()
+
+
+STRUCTURED = prompt("structured")
+
+
+class Options(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid", allow_inf_nan=False, str_strip_whitespace=True
+    )
+    debug_logging: bool = False
+
+
+class AutoCompact(Options):
+    enabled: bool = True
+    compaction_model_id: str
+    execution_model_id: str
+    min_prompt_tokens: int = Field(128, ge=0)
+    temperature: float = Field(0.1, ge=0, le=2)
+    timeout_seconds: float = Field(30, gt=0, le=86400)
+    fallback_to_original: bool = True
+    system_prompt: str = Field(prompt("compact"), min_length=1)
+
+
+class ImageRouting(Options):
+    universal: bool = True
+    intent_detection: bool = True
+    detection_model_id: str | None = None
+    model_initiated: bool = True
+    invocation_mode: Literal["automatic", "native", "structured"] = "automatic"
+    system_prompt: str = Field(prompt("image"), min_length=1)
+    max_images: int = Field(1, ge=1, le=8)
+
+
+def text_models(manager):
+    return [
+        name
+        for name in manager.registry.names()
+        if name not in AUTO
+        and manager.config.get("models", {}).get(name, {}).get("text_generation", True)
+    ]
+
+
+def settings(manager):
+    config = manager.config
+    names = text_models(manager)
+    legacy = config.get("gateway", {}).get("classifier_model")
+    default = config.get("routes", {}).get("chat", {}).get("model") or next(
+        (n for n in names if n != legacy), legacy or ""
+    )
+    auto = {
+        "execution_model_id": default,
+        "compaction_model_id": legacy or default,
+        **config.get("auto_compact", {}),
+    }
+    image = config.get("image_generation", {})
+    if auto.get("fallback_to_original", True) and not isinstance(
+        auto.get("compaction_model_id"), str
+    ):
+        auto["compaction_model_id"] = ""
+    return AutoCompact(**auto), ImageRouting(
+        **{k: image[k] for k in ImageRouting.model_fields if k in image}
+    )
 
 
 class RouterManager:
-    def __init__(self, routes: dict[str, Any], registry: ModelRegistry, classifier_model: str, classifier_timeout: float = 20):
+    def __init__(self, routes, registry):
         self.routes = routes
         self.registry = registry
-        self.classifier_model = classifier_model
-        self.classifier = LLMClassifier(routes, classifier_model, classifier_timeout)
-        self.classifier.client.registry = registry
 
-    def resolve_model(self, model_name: str) -> str:
-        route = self.routes.get(model_name)
-        if isinstance(route, dict) and route.get("model"):
-            return route["model"]
-        self.registry.get(model_name)
-        return model_name
-
-    async def choose_model(self, requested_model: str | None, messages: list[dict[str, Any]]) -> tuple[str, str]:
-        if requested_model and requested_model not in {"auto", "gateway"}:
-            return self.resolve_model(requested_model), "explicit"
-        classifier_definition = self.registry.get(self.classifier_model)
-        route = await self.classifier.classify(classifier_definition.endpoint, messages)
-        try:
-            return self.routes[route]["model"], route
-        except KeyError as error:
-            raise ValueError(f"Route '{route}' has no configured model.") from error
+    def resolve_model(self, name):
+        target = self.routes.get(name, {}).get("model", name)
+        if name in AUTO or target in AUTO:
+            raise ValueError("Recursive auto destination")
+        self.registry.get(target)
+        return target

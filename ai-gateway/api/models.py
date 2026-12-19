@@ -36,9 +36,21 @@ class VideoContentPart(BaseModel):
     video_url: MediaUrl
 
 
+class AttachmentPart(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    type: str
+
+    @field_validator("type")
+    @classmethod
+    def other_type(cls, value):
+        if value in {"text","image_url","video_url"}:
+            raise ValueError("Invalid content part")
+        return value
+
+
 MessageContent = (
     str
-    | list[TextContentPart | ImageContentPart | VideoContentPart]
+    | list[TextContentPart | ImageContentPart | VideoContentPart | AttachmentPart]
     | None
 )
 
@@ -54,7 +66,7 @@ class Message(BaseModel):
 
 class ChatCompletionRequest(BaseModel):
     model_config = ConfigDict(extra="allow")
-    model: Optional[str] = Field(None, description="Explicit model name or 'auto' for classifier routing.")
+    model: Optional[str] = Field(None, description="Explicit model name or 'auto' for Auto Compact Mode.")
     messages: List[Message] = Field(..., min_items=1)
     tools: list[Any] | None = None
     tool_choice: str | dict[str, Any] | None = None

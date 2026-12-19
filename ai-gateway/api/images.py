@@ -19,7 +19,6 @@ import base64
 import hashlib
 import hmac
 import time
-from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, TextIO
@@ -131,7 +130,7 @@ def make_images_response(
 
 
 async def generate_image(
-    prompt: str, size: str | None, base_url: str
+    prompt: str, size: str | None, base_url: str, *, negative_prompt: str = ""
 ) -> ImageResult:
     """Generate an image and return an endpoint-neutral internal result."""
     size = _validate_image_size(size)
@@ -140,18 +139,15 @@ async def generate_image(
     log: TextIO | None = None
     output_file: Path | None = None
     try:
-        # The request lock is held by the caller.  It first lets active
-        # sessions finish, then releases every gateway-owned model's VRAM.
+        job = image_generator.prepare(prompt, size, negative_prompt)
         await model_manager.release_models_for_image_generation()
-        print(f"\n\nImage size received: {size}\n\n")
-        job = image_generator.prepare(prompt, size)
         output_file = job.output_file
         log = job.log_file.open("w", encoding="utf-8")
         log.write(f"Started: {time.time()}\nOutput: {job.output_file}\n\n")
         process = await asyncio.create_subprocess_exec(
             *job.command,
             stdin=asyncio.subprocess.DEVNULL,
-            stdout=log,
+            stdout=log if image_config.get("debug_logging") else asyncio.subprocess.DEVNULL,
             stderr=asyncio.subprocess.STDOUT,
             env=job.environment,
         )
@@ -161,9 +157,9 @@ async def generate_image(
             await _stop_process(process)
             raise HTTPException(status_code=504, detail="Image generation timed out.") from error
         if process.returncode:
-            raise RuntimeError(f"Image generation failed with exit code {process.returncode}. See {job.log_file}.")
+            raise RuntimeError(f"Image generation failed with exit code {process.returncode}.")
         if not output_file.is_file():
-            raise RuntimeError(f"Image generator exited successfully but did not create {output_file}.")
+            raise RuntimeError("Image generator returned no image.")
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     except RuntimeError as error:
@@ -184,97 +180,6 @@ async def generate_image(
         url=_image_url(output_file.name, base_url),
         path=output_file,
     )
-
-
-async def stream_generate_image(
-    prompt: str, size: str | None, base_url: str
-) -> AsyncIterator[dict[str, Any]]:
-    """Tee sd-cli output to the job log and yield progress plus an ImageResult.
-
-    At most one fixed ``Generating image`` progress event is emitted every
-    five seconds. All sd-cli output remains in the job log only.
-    """
-    size = _validate_image_size(size)
-    process: asyncio.subprocess.Process | None = None
-    log: TextIO | None = None
-    read_task: asyncio.Task[bytes] | None = None
-    try:
-        await model_manager.release_models_for_image_generation()
-        job = image_generator.prepare(prompt, size)
-        log = job.log_file.open("w", encoding="utf-8")
-        log.write(f"Started: {time.time()}\nOutput: {job.output_file}\n\n")
-        log.flush()
-        process = await asyncio.create_subprocess_exec(
-            *job.command,
-            stdin=asyncio.subprocess.DEVNULL,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.STDOUT,
-            env=job.environment,
-        )
-        assert process.stdout is not None
-        deadline = time.monotonic() + job.timeout_seconds
-        next_status_at = time.monotonic() + 5
-        read_task = asyncio.create_task(process.stdout.readline())
-        while True:
-            now = time.monotonic()
-            remaining = deadline - now
-            if remaining <= 0:
-                raise TimeoutError
-            wait_seconds = min(remaining, max(0, next_status_at - now))
-            done, _ = await asyncio.wait({read_task}, timeout=wait_seconds)
-            if read_task in done:
-                line = read_task.result()
-                if not line:
-                    break
-                text = line.decode("utf-8", errors="replace")
-                log.write(text)
-                log.flush()
-                read_task = asyncio.create_task(process.stdout.readline())
-
-            now = time.monotonic()
-            if now >= next_status_at:
-                yield {"type": "thinking", "content": "Generating image... Please be patient.\n<br>"} # aligned to unsloth frontend but not sure others will work or not
-                next_status_at = now + 5
-
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise TimeoutError
-        await asyncio.wait_for(process.wait(), timeout=remaining)
-        if process.returncode:
-            raise RuntimeError(f"Image generation failed with exit code {process.returncode}. See {job.log_file}.")
-        if not job.output_file.is_file():
-            raise RuntimeError(f"Image generator exited successfully but did not create {job.output_file}.")
-        yield {
-            "type": "result",
-            "image": ImageResult(
-                created=int(time.time()),
-                filename=job.output_file.name,
-                url=_image_url(job.output_file.name, base_url),
-                path=job.output_file,
-            ),
-        }
-    except TimeoutError as error:
-        if process is not None:
-            await _stop_process(process)
-        raise HTTPException(status_code=504, detail="Image generation timed out.") from error
-    except ValueError as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
-    except RuntimeError as error:
-        raise HTTPException(status_code=502, detail=str(error)) from error
-    except OSError as error:
-        raise HTTPException(status_code=502, detail=f"Unable to start image generator: {error}") from error
-    finally:
-        if read_task is not None and not read_task.done():
-            read_task.cancel()
-            try:
-                await read_task
-            except asyncio.CancelledError:
-                pass
-        if process is not None:
-            await _stop_process(process)
-        if log is not None:
-            log.write(f"\nFinished: {time.time()}\nExit Code: {process.returncode if process else 'not started'}\n")
-            log.close()
 
 
 @router.post("/generations")

@@ -14,6 +14,8 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from managers.router_manager import AutoCompact
+
 from .control import Control, Profile
 from .settings import ImageParameters, fingerprint, rotate_key, state_directory
 
@@ -65,6 +67,12 @@ def create_site(control, key):
         if len(raw) > 256 or not raw.isascii():
             raise HTTPException(400, "Invalid API key format.")
         rotate_key(control, raw.decode("ascii"), key)
+        return {"ok": True}
+
+    @site.put("/api/auto-compact")
+    async def update_auto(params: AutoCompact):
+        async with control.manager._request_lock:
+            control.update_auto(params)
         return {"ok": True}
 
     @site.put("/api/images")

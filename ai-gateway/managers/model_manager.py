@@ -89,22 +89,9 @@ class ModelManager:
             raise RuntimeError(
                 f"Required gateway API key is missing. Set the {env_name} environment variable."
             )
-        classifier_name = gateway_config.get("classifier_model")
-        if classifier_name:
-            self.registry.get(classifier_name)
+        from managers.router_manager import settings
+        settings(self)
         routes = self.config.get("routes", {})
-        labels = gateway_config.get("classifier_labels")
-        if labels is not None:
-            if not isinstance(labels, list) or not all(
-                isinstance(label, str) and label for label in labels
-            ):
-                raise RuntimeError(
-                    "gateway.classifier_labels must be a list of non-empty strings."
-                )
-            if set(labels) != set(routes):
-                raise RuntimeError(
-                    "gateway.classifier_labels must match configured route names."
-                )
         for route_name, route in routes.items():
             if not isinstance(route, dict) or not route.get("model"):
                 raise RuntimeError(f"Route '{route_name}' must declare a model.")
@@ -222,16 +209,19 @@ class ModelManager:
                 self._listening, model
             ):
                 raise RuntimeError(f"Basalt port occupied for {name}")
-            classifier = self.config["gateway"].get("classifier_model")
+            cpu_only = self.config.get("models", {}).get(name, {}).get("cpu_only", False)
+            if cpu_only:
+                options["env"] = {**options.get("env", os.environ), "CUDA_VISIBLE_DEVICES": ""}
             for other in list(self._processes):
+                if cpu_only:
+                    continue
                 resident = self.models[other]
                 if resident.persistent and (
                     resident.engine == "basalt" or resident.reserves_gpu
                 ):
-                    if name != classifier:
-                        raise RuntimeError(
-                            f"Persistent model {other} reserves the GPU. Unload it before switching."
-                        )
+                    raise RuntimeError(
+                        f"Persistent model {other} reserves the GPU. Unload it before switching."
+                    )
                 if not self.models[other].persistent:
                     await self.unload_model(other)
             if os.name == "nt":
@@ -321,9 +311,8 @@ class ModelManager:
         Image requests must have acquired ``_request_lock`` before calling this
         method.  That lock is held for the lifetime of a normal or streaming
         request, so reaching this point means no other session is using a
-        managed model.  Persistent models are included deliberately: keeping a
-        classifier warm is useful for chat routing, but it must not reserve
-        VRAM while the image runtime needs the GPU.
+        managed model. GPU jobs release persistent models too. CPU-only
+        jobs do not require a VRAM transition.
 
         Only processes launched by this gateway are stopped.  A model server
         started outside the gateway is never in ``_processes`` and therefore
@@ -333,6 +322,8 @@ class ModelManager:
             raise RuntimeError(
                 "Image generation must acquire the request lock before releasing models."
             )
+        if self.config.get("image_generation", {}).get("cpu_only"):
+            return
         for model_name in list(self._processes):
             await self.unload_model(model_name)
 

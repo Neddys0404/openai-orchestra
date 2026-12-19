@@ -350,3 +350,15 @@ class DashboardTests(unittest.IsolatedAsyncioTestCase):
         await self.client.delete(url, headers=self.headers)
         self.assertEqual(config["steps"], 4)
         self.assertEqual(config["signed_url_secret"], "never-include-this")
+
+    async def test_auto_compact_persistence(self):
+        params = dict(compaction_model_id="remote", execution_model_id="chat", temperature=0.2)
+        url = "/api/auto-compact"
+        result = await self.client.put(url, json=params, headers=self.headers)
+        self.assertEqual(result.status_code, 200)
+        del self.manager.config["auto_compact"]
+        self.control.restore()
+        self.assertEqual(self.manager.config["auto_compact"]["temperature"], 0.2)
+        params["execution_model_id"] = "auto"
+        result = await self.client.put(url, json=params, headers=self.headers)
+        self.assertIn(result.status_code, (409, 422))

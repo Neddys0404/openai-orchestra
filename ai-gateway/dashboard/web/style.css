@@ -65,6 +65,7 @@ header > .wrap {
   filter: drop-shadow(0 5px 6px #ec315229);
 }
 button,
+textarea,
 input,
 select {
   font: inherit;
@@ -320,6 +321,7 @@ circle {
   color: var(--gray);
   box-shadow: none;
 }
+textarea,
 input,
 select {
   background: #f3f3f5;
@@ -329,6 +331,7 @@ select {
   font-size: 14px;
   font-weight: 500;
 }
+textarea:focus,
 input:focus,
 select:focus,
 button:focus-visible,
@@ -749,6 +752,7 @@ dialog::backdrop {
 #preferences {
   align-items: start;
 }
+#preferences textarea { resize: vertical; min-height: 100px; line-height: 1.5; }
 #preferences .wide {
   grid-column: 1 / -1;
 }

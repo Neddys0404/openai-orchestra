@@ -159,7 +159,7 @@
                 </div>
                 <label class="check row">Keep model loaded<input name="persistent" type="checkbox" /></label>
                 <p id="pinNote" hidden>
-                  Skips idle unloading. Unload a pinned GPU model to switch engines. Image jobs still release
+                  Skips idle unloading. Unload a pinned GPU model to switch engines. GPU image jobs still release
                   it.
                 </p>
                 <details>
@@ -211,6 +211,24 @@
         </section>
         <section id="preferences" class="columns" hidden>
           <article class="card">
+            <h2>Auto Compact Mode</h2>
+            <p>Auto always uses the execution model. Enable compaction to shorten longer prompts first.</p>
+            <form id="compact">
+              <div class="fields">
+                <label class="check wide">Auto Compact Mode<input type="checkbox" name="enabled" /></label>
+                <label>Compaction model<select name="compaction_model_id" required></select></label>
+                <label>Execution model<select name="execution_model_id" required></select></label>
+                <label class="wide">Compaction system prompt<textarea name="system_prompt" rows="9" required></textarea></label>
+                <label>Minimum prompt length (estimated tokens)<input type="number" min="0" name="min_prompt_tokens" required /></label>
+                <label>Temperature<input type="number" min="0" max="2" step="any" name="temperature" required /></label>
+                <label>Compaction timeout (s)<input type="number" min="0.01" step="any" name="timeout_seconds" required /></label>
+                <label class="check">Debug logging<input type="checkbox" name="debug_logging" /></label>
+                <label class="check wide">Fallback to original prompt<input type="checkbox" name="fallback_to_original" /></label>
+              </div>
+              <div class="flex actions"><button class="primary">Save Auto Compact settings</button></div>
+            </form>
+          </article>
+          <article class="card">
             <div class="flex">
               <h2>Image generation</h2>
               <span class="pill" id="imageName"></span>
@@ -218,6 +236,15 @@
             <p id="imageInfo"></p>
             <form id="images">
               <div class="fields">
+                <label class="check wide">Universal image generation<input type="checkbox" name="universal" /></label>
+                <label>Image generation model<select id="imageModel"></select></label>
+                <label class="check">Intent detection<input type="checkbox" name="intent_detection" /></label>
+                <label>Intent detection model<select name="detection_model_id"></select></label>
+                <label class="check">Model-initiated generation<input type="checkbox" name="model_initiated" /></label>
+                <label>Invocation mode<select name="invocation_mode"><option value="automatic">Automatic</option><option value="native">Native tools</option><option value="structured">Structured fallback</option></select></label>
+                <label>Maximum images per request<input type="number" name="max_images" min="1" max="8" required /></label>
+                <label class="wide">Image generation system prompt<textarea rows="7" name="system_prompt" required></textarea></label>
+                <label class="check wide">Debug logging (job logs may contain prompts)<input name="debug_logging" type="checkbox" /></label>
                 <label>Sampling method<select name="sampling_method"></select></label>
                 <label>Steps<input name="steps" type="number" min="1" max="500" required /></label>
                 <label

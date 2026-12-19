@@ -15,10 +15,17 @@ gateway:
   # export AI_GATEWAY_API_KEY="replace-with-a-long-random-secret"
   api_key_env: AI_GATEWAY_API_KEY
   require_api_key: true
-  # This configured model makes route decisions for requests using model: auto.
-  classifier_model: classifier
-  classifier_timeout: 20
-  classifier_labels: [chat, coder, image_gen]
+
+auto_compact:
+  enabled: true
+  compaction_model_id: classifier
+  execution_model_id: chat
+  min_prompt_tokens: 128
+  temperature: 0.1
+  timeout_seconds: 30
+  fallback_to_original: true
+  debug_logging: false
+  # system_prompt: "Override prompts/compact.txt here."
 
 prompt_refiner:
   enabled: true
@@ -44,10 +51,11 @@ models:
   #     kv: int8
   #     max_context: 8192
   classifier:
+    cpu_only: true
     endpoint: "http://127.0.0.1:9000/v1"
     timeout: 30
     startup_timeout: 120
-    # Keep this small CPU classifier warm so auto-routing does not evict the answer model.
+    # Legacy ID reused for CPU prompt compaction.
     persistent: true
     health_path: "/models"
     start_command: >-
@@ -59,6 +67,7 @@ models:
       -ngl 0
 
   chat:
+    supports_tools: true  # Set false for structured invocation.
     endpoint: "http://localhost:8001/v1"
     timeout: 600
     health_path: "/models"
@@ -103,6 +112,14 @@ models:
 # serializes access with the managed GPU models.
 image_generation:
     enabled: true
+    universal: true
+    intent_detection: true
+    detection_model_id: null
+    model_initiated: true
+    invocation_mode: automatic  # automatic, native or structured
+    max_images: 1
+    debug_logging: false
+    # system_prompt: "Override prompts/image.txt here."
     # Advertised through /v1/models for clients such as Odysseus. This ID is for
     # the Images API only; do not select it for chat completions.
     model: qwen-image-2512
@@ -138,13 +155,8 @@ image_generation:
 routes:
   coder:
     model: coder
-    keywords: ["code", "program", "bug", "python", "javascript", "typescript", "docker", "git", "api", "cpp", "c++", "cmake", "esp-idf", "esp32", "bash", "shell", "systemd"]
   chat:
     model: chat
-    keywords: []
-  image_gen:
-    model: chat
-    keywords: ["draw", "create an image", "generate an image", "concept art", "portrait", "illustration", "logo", "artwork", "render"]
 
 tools:
   enabled: false

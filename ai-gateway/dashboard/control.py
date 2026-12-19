@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from managers.router_manager import AutoCompact, settings, text_models
 from models.registry import ModelDefinition
 
 from .library import Downloads, catalog
@@ -61,6 +62,8 @@ class Events(logging.Handler):
     def emit(self, record):
         # Only known lifecycle messages. Never forward prompts, raw stderr or headers.
         if record.msg in (
+            "Orchestration %s",
+            "Chat duration %.3fs",
             "Starting %s (%s)",
             "%s ready",
             "Stopping %s process group %s",
@@ -82,6 +85,7 @@ class Control:
         self.events = Events()
         self.downloads = Downloads(self.root, self.events.add)
         self.created = set()
+        self.auto_path = state_dir / "auto_compact.json"
         self.images = ImageSettings(manager, state_dir)
         self.cfg = manager.config.get("dashboard", {})
         self.original = {
@@ -97,7 +101,22 @@ class Control:
         self.saved = {}
         self.events.add("Dashboard connected to Orchestra")
 
+    def update_auto(self, params):
+        names = text_models(self.manager)
+        if params.execution_model_id not in names or params.compaction_model_id not in names:
+            raise ValueError("Select registered text models.")
+        values = params.model_dump()
+        write_json(self.auto_path, values)
+        self.manager.config["auto_compact"] = values
+        self.events.add("Saved Auto Compact settings")
+
     def restore(self):
+        if self.auto_path.exists():
+            try:
+                params = AutoCompact.model_validate_json(self.auto_path.read_text())
+                self.manager.config["auto_compact"] = params.model_dump()
+            except (ValueError, OSError):
+                self.events.add("Invalid saved Auto Compact settings. Using YAML.")
         try:
             self.images.restore()
         except (ValueError, OSError):
@@ -426,6 +445,8 @@ class Control:
         return dict(
             slots=slots,
             image=self.images.snapshot(),
+            auto_compact=settings(self.manager)[0].model_dump(),
+            text_models=text_models(self.manager),
             key_rotated=bool(self.manager.api_digest),
             **(inventory or self.inventory()),
         )

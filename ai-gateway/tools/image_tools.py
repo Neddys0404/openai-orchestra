@@ -54,7 +54,7 @@ class ImageGenerator:
             raise ValueError("image_generation.allowed_sizes must be a list of strings.")
         float(self.config.get("timeout_seconds", 900))
 
-    def prepare(self, prompt: str, size: str) -> ImageJob:
+    def prepare(self, prompt: str, size: str, negative_prompt: str = "") -> ImageJob:
         if not self.config.get("enabled", False):
             raise ValueError("Image generation is disabled in configuration.")
         if not prompt.strip():
@@ -92,6 +92,8 @@ class ImageGenerator:
             "-p", prompt,
             "-o", str(output_file),
         ]
+        if negative_prompt:
+            command.extend(["--negative-prompt", negative_prompt])
         if self.config.get("offload_to_cpu", False):
             command.append("--offload-to-cpu")
         if self.config.get("clip_on_cpu", False):

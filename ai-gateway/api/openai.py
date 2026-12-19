@@ -1,28 +1,28 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import aclosing
-import anyio
 import json
 import logging
 import time
 import uuid
-from collections.abc import AsyncIterator
+from contextlib import aclosing
 from pathlib import Path
 from typing import Any
 
+import anyio
+import httpx
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import StreamingResponse
-import httpx
 
 from api.auth import authorize
+from api.images import ImageResult
 from llm.client import UpstreamClient
-from llm.prompt_refiner import ImagePromptRefiner
-from api.images import ImageResult, generate_image, stream_generate_image
-from .models import ChatCompletionRequest, CompletionRequest, Message
+from llm.orchestration import Chat
 from managers.model_manager import model_manager
 from managers.router_manager import RouterManager
 from managers.session_manager import SessionManager
+
+from .models import ChatCompletionRequest, CompletionRequest
 
 router = APIRouter()
 client = UpstreamClient(model_manager.registry)
@@ -31,11 +31,6 @@ gateway_config = model_manager.config.get("gateway", {})
 router_manager = RouterManager(
     model_manager.config.get("routes", {}),
     model_manager.registry,
-    gateway_config.get("classifier_model", "chat"),
-    gateway_config.get("classifier_timeout", 20),
-)
-prompt_refiner = ImagePromptRefiner(
-    model_manager.config.get("prompt_refiner", {}), client
 )
 session_directory = Path(gateway_config.get("session_directory", "sessions"))
 if not session_directory.is_absolute():
@@ -43,21 +38,6 @@ if not session_directory.is_absolute():
 session_manager = SessionManager(
     str(session_directory), gateway_config.get("max_recent_messages", 20)
 )
-
-
-def _prompt_from_message(message: dict[str, Any]) -> str:
-    content = message.get("content")
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        return "\n".join(
-            item["text"]
-            for item in content
-            if isinstance(item, dict)
-            and item.get("type") == "text"
-            and isinstance(item.get("text"), str)
-        )
-    return ""
 
 
 def _stream_content(chunk: bytes, buffer: bytes) -> tuple[bytes, list[str], bool]:
@@ -123,7 +103,8 @@ def _release(name):
 class ManagedStream(StreamingResponse):
     """Own admission even if sending the first response header fails."""
 
-    def __init__(self, iterator, name, route):
+    def __init__(self, iterator, name, route, start=None):
+        self.start = start
         super().__init__(
             iterator,
             media_type="text/event-stream",
@@ -140,6 +121,8 @@ class ManagedStream(StreamingResponse):
                     await self.body_iterator.aclose()
             finally:
                 _release(self.name)
+                if self.start:
+                    logger.info("Chat duration %.3fs", time.monotonic() - self.start)
 
 
 def _sse(data: dict[str, Any]) -> str:
@@ -164,13 +147,15 @@ def _image_stream_chunk(
 
 
 def make_chat_completion_response(
-    image: ImageResult, model_name: str
+    image: ImageResult | list[str], model_name: str
 ) -> dict[str, Any]:
-    """Serialize an ImageResult as a non-streaming Chat Completions response."""
+    """Serialize one image or a batch of signed links."""
     return {
         "id": f"chatcmpl-{uuid.uuid4().hex}",
         "object": "chat.completion",
-        "created": image.created,
+        "created": image.created
+        if isinstance(image, ImageResult)
+        else int(time.time()),
         "model": model_name,
         "choices": [
             {
@@ -183,248 +168,151 @@ def make_chat_completion_response(
     }
 
 
-def _image_chat_content(image: ImageResult) -> str:
+def _image_chat_content(image: ImageResult | list[str]) -> str:
     """Return portable chat text without Markdown or embedded image data.
 
     Chat Completions streams text deltas. The generated image remains available
     through the gateway's Images API URL, which a frontend may render as a link
     or preview without needing to parse a non-standard assistant image part.
     """
-    return f"I've generated your image: {image.url}"
+    urls = [image.url] if isinstance(image, ImageResult) else image
+    return "I've generated your image: " + "\n".join(urls)
 
 
-async def _stream_image_chat_response(
-    prompt: str,
-    size: str | None,
-    base_url: str,
-    model_name: str,
-) -> AsyncIterator[str]:
-    """Convert image-generator events into OpenAI chat-completion SSE chunks."""
-    completion_id = f"chatcmpl-{uuid.uuid4().hex}"
-
+async def _connected(request, work):
+    """Cancel pre-response work on ASGI disconnect, draining cleanup before release."""
+    task = asyncio.create_task(work)
     try:
-        yield _image_stream_chunk(
-            completion_id,
-            model_name,
-            {"role": "assistant"},
+        while not task.done():
+            await asyncio.wait([task], timeout=0.25)
+            if not task.done() and await request.is_disconnected():
+                raise HTTPException(499, "Client disconnected")
+        return task.result()
+    finally:
+        if not task.done():
+            task.cancel()
+            with anyio.CancelScope(shield=True):
+                await asyncio.gather(task, return_exceptions=True)
+
+
+async def _result(chat, session_id, original):
+    if chat.direct:
+        reply = make_chat_completion_response(await chat.standalone(), chat.name)
+    elif chat.mode:
+        reply = await chat.execute()
+    else:
+        reply = await chat.infer(chat.name, chat.payload)
+    if session_id:
+        await session_manager.save(
+            session_id, original + [c["message"] for c in reply["choices"]]
         )
+    return reply
 
-        async for event in stream_generate_image(prompt, size, base_url):
-            if event["type"] == "thinking":
-                yield _image_stream_chunk(
-                    completion_id,
-                    model_name,
-                    {
-                        "reasoning_content": event["content"],
-                    },
-                )
 
-            else:
-                yield _image_stream_chunk(
-                    completion_id,
-                    model_name,
-                    {
-                        "content": _image_chat_content(event["image"]),
-                    },
-                )
-
+async def _buffered_stream(chat, session_id, original):
+    # Never forward partial internal commands. Keep proxies alive during cold starts.
+    task = asyncio.create_task(_result(chat, session_id, original))
+    try:
+        while not task.done():
+            await asyncio.wait([task], timeout=5)
+            if not task.done():
+                yield ": working\n\n"
+        reply = task.result()
+        ident = reply.get("id") or "chatcmpl-" + uuid.uuid4().hex
+        choice = reply["choices"][0]
+        delta = choice["message"].copy()
+        content = delta.pop("content", None) or ""
+        if delta.get("tool_calls"):
+            delta["tool_calls"] = [
+                dict(call, index=i) for i, call in enumerate(delta["tool_calls"])
+            ]
+        yield _image_stream_chunk(ident, chat.name, delta)
+        for i in range(0, len(content), 256):
+            yield _image_stream_chunk(
+                ident, chat.name, {"content": content[i : i + 256]}
+            )
         yield _image_stream_chunk(
-            completion_id,
-            model_name,
-            {},
-            "stop",
+            ident, chat.name, {}, choice.get("finish_reason") or "stop"
         )
-
-        yield "data: [DONE]\n\n"
-
-    except asyncio.CancelledError:
-        raise
-
-    except HTTPException as error:
-        logger.exception("Streaming image generation failed")
+        if (chat.payload.get("stream_options") or {}).get("include_usage"):
+            yield _sse(
+                {
+                    "id": ident,
+                    "model": chat.name,
+                    "object": "chat.completion.chunk",
+                    "created": int(time.time()),
+                    "choices": [],
+                    "usage": reply.get("usage"),
+                }
+            )
+    except Exception as exc:
         yield _sse(
             {
                 "error": {
-                    "message": str(error.detail),
                     "type": "server_error",
-                    "code": "image_generation_failed",
+                    "message": exc.detail
+                    if isinstance(exc, HTTPException)
+                    else "Chat or image generation failed.",
                 }
             }
         )
-        yield "data: [DONE]\n\n"
-
-    except Exception as error:
-        logger.exception("Streaming image generation failed")
-        yield _sse(
-            {
-                "error": {
-                    "message": str(error),
-                    "type": "server_error",
-                    "code": "image_generation_failed",
-                }
-            }
-        )
-        yield "data: [DONE]\n\n"
+    finally:
+        if not task.done():
+            task.cancel()
+            with anyio.CancelScope(shield=True):
+                await asyncio.gather(task, return_exceptions=True)
+    yield "data: [DONE]\n\n"
 
 
 @router.post("/chat/completions")
 async def chat_completions(request: Request):
     authorize(request)
+    start = time.monotonic()
     try:
-        body_obj = await request.json()
-        body = ChatCompletionRequest(**body_obj)
-        original_messages = [msg.model_dump() for msg in body.messages]
+        body = ChatCompletionRequest(**await request.json())
+        payload = body.model_dump(exclude_unset=True)
+        original = payload["messages"]
     except Exception as error:
-        raise HTTPException(status_code=400, detail=str(error)) from error
-
-    # Acquire request queue semaphore before processing
+        raise HTTPException(400, "Invalid chat request.") from error
     await _admit()
     streaming = False
-    model_name: str | None = None
+    model_name = None
     try:
+        if await request.is_disconnected():
+            raise HTTPException(499, "Client disconnected")
         session_id = request.headers.get("x-session-id")
         if session_id:
-            # ``SessionManager.context`` returns a list of dicts; convert back to Message objects.
-            context_msgs = await session_manager.context(session_id, original_messages)
-            body.messages = [Message(**m) for m in context_msgs]
-        routing_messages = [msg.model_dump() for msg in body.messages]
-        if not body.model or body.model in {"auto", "gateway"}:
-            await model_manager.get_endpoint(router_manager.classifier_model)
-        model_name, route = await router_manager.choose_model(
-            body.model, routing_messages
+            payload["messages"] = await session_manager.context(session_id, original)
+        chat = Chat(model_manager, router_manager, client, payload, request)
+        await _connected(request, chat.prepare())
+        model_name = chat.name
+        route = (
+            "image_gen" if chat.direct else "auto_compact" if chat.alias else "explicit"
         )
         logger.info("Selected %s via %s", model_name, route)
-        if route == "image_gen":
-            logger.warning("Intent classified: image_gen")
-            if body.n is None:
-                logger.info("n not provided; defaulting to 1 for image generation")
-                body.n = 1
-            else:
-                logger.warning(f"Received n = {body.n}")
-            if body.n != 1:
-                raise HTTPException(
-                    status_code=400,
-                    detail="Classified image generation supports only n=1.",
-                )
-            refiner_config = model_manager.config.get("prompt_refiner", {})
-            original_prompt = next(
-                (
-                    _prompt_from_message(message)
-                    for message in reversed(routing_messages)
-                    if message.get("role") == "user"
-                ),
-                "",
-            )
-            if not original_prompt.strip():
-                raise HTTPException(
-                    status_code=400, detail="Image generation requires a text prompt."
-                )
-            refined_prompt = original_prompt
-            refinement_started = time.monotonic()
-            try:
-                if not refiner_config.get("enabled", True):
-                    raise RuntimeError("Image prompt refinement is disabled.")
-                refiner_model = router_manager.resolve_model(
-                    str(refiner_config.get("model", "chat"))
-                )
-                logger.info(
-                    "Launching chat model for image prompt refinement: %s",
-                    refiner_model,
-                )
-                refiner_endpoint = await model_manager.get_endpoint(refiner_model)
-                logger.info("Prompt refiner endpoint resolved: %s", refiner_endpoint)
-                refined_prompt = await prompt_refiner.refine(
-                    refiner_endpoint,
-                    original_prompt,
-                    model_manager.registry.get(refiner_model).timeout,
-                    refiner_model,
-                )
-                logger.warning(
-                    "Prompt refinement complete in %.3fs.",
-                    time.monotonic() - refinement_started,
-                )
-            except (RuntimeError, ValueError, httpx.HTTPError) as error:
-                elapsed = time.monotonic() - refinement_started
-
-                logger.exception(
-                    "Prompt refinement failed after %.3fs [%s]: %s",
-                    elapsed,
-                    type(error).__name__,
-                    repr(error),
-                )
-
-                if not refiner_config.get("fallback_to_original_prompt", True):
-                    raise HTTPException(
-                        status_code=502,
-                        detail="Image prompt refinement failed.",
-                    ) from error
-
-                logger.warning("Using original prompt after refinement failure.")
-
-            image_size = body.size
-            logger.warning("Sending prompt to image backend.")
-
-            if body.stream:
-                response = ManagedStream(
-                    _stream_image_chat_response(
-                        refined_prompt,
-                        image_size,
-                        str(request.base_url),
-                        model_name or "image_gen",
-                    ),
-                    model_name,
-                    route,
-                )
-                streaming = True
-                return response
-
-            image = await generate_image(
-                refined_prompt,
-                image_size,
-                str(request.base_url),
-            )
-            logger.warning("Image generation finished.")
-            return make_chat_completion_response(image, model_name or "image_gen")
-        endpoint = await model_manager.get_endpoint(model_name)
-        body.model = model_name
-        timeout = model_manager.registry.get(model_name).timeout
-
-        payload = body_obj.copy()
-
-        payload.update(body.model_dump(exclude_unset=True))
-
         if body.stream:
-            model_manager.registry.get(model_name).prepare(payload)
-            response = ManagedStream(
-                _stream_response(
+            if chat.direct or chat.mode:
+                iterator = _buffered_stream(chat, session_id, original)
+            else:
+                model = model_manager.registry.get(model_name)
+                model.prepare(chat.payload)
+                endpoint = await _connected(
+                    request, model_manager.get_endpoint(model_name)
+                )
+                iterator = _stream_response(
                     endpoint,
-                    payload,
-                    timeout,
+                    chat.payload,
+                    model.timeout,
                     session_id,
-                    original_messages,
+                    original,
                     model_name,
-                ),
-                model_name,
-                route,
-            )
+                )
+            response = ManagedStream(iterator, model_name, route, start)
             streaming = True
             return response
-        # Non‑streaming path
-        response = await client.completion(
-            endpoint,
-            payload,
-            timeout,
-        )
-        if session_id:
-            assistant_messages = [
-                choice.get("message")
-                for choice in response.get("choices", [])
-                if choice.get("message")
-            ]
-            await session_manager.save(
-                session_id, original_messages + assistant_messages
-            )
-        return response
+        return await _connected(request, _result(chat, session_id, original))
+    except TimeoutError as error:
+        raise HTTPException(504, "Inference timed out.") from error
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     except RuntimeError as error:
@@ -440,6 +328,7 @@ async def chat_completions(request: Request):
     finally:
         if not streaming:
             _release(model_name)
+            logger.info("Chat duration %.3fs", time.monotonic() - start)
 
 
 @router.post("/completions")
@@ -500,7 +389,7 @@ async def list_models(request: Request):
     models = [
         {"id": name, "object": "model", "owned_by": "ai-gateway"}
         for name in model_manager.registry.names()
-        if name != router_manager.classifier_model
+        if name not in ("auto", "gateway")
     ]
     image_config = model_manager.config.get("image_generation", {})
     image_model = image_config.get("model")
@@ -518,6 +407,6 @@ async def list_models(request: Request):
                 models.append(
                     {"id": image_id, "object": "model", "owned_by": "ai-gateway-image"}
                 )
-    # add auto also as a model selection for client to choose auto routing mode.
-    models.append({"id": "auto", "object": "model", "owned_by": "ai-gateway-image"})
+
+    models.append({"id": "auto", "object": "model", "owned_by": "ai-gateway"})
     return {"object": "list", "data": models}

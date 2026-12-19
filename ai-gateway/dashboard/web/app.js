@@ -480,6 +480,14 @@ $("createForm").onsubmit = async (e) => {
 };
 function fillSettings() {
   $("keySource").textContent = data.key_rotated ? "Rotated" : "Configured";
+  const options = () => data.text_models.map((name) => new Option(name, name));
+  for (const field of $("compact").elements) {
+    if (!field.name) continue;
+    const value = data.auto_compact[field.name];
+    if (field.tagName === "SELECT") field.replaceChildren(...options());
+    if (field.type === "checkbox") field.checked = value;
+    else field.value = value;
+  }
   const image = data.image;
   $("images").hidden = !image;
   $("imageName").textContent = image?.model || "Disabled";
@@ -487,6 +495,8 @@ function fillSettings() {
     ? "Applies to the next image job, including requests routed from chat."
     : "Enable image_generation in config.yaml to edit this runtime.";
   if (!image) return;
+  $("imageModel").replaceChildren(new Option(image.model, image.model));
+  $("images").elements.detection_model_id.replaceChildren(new Option("Local rules", ""), ...options());
   $("resetImage").disabled = !image.custom;
   $("images").elements.sampling_method.replaceChildren(...image.samplers.map((v) => new Option(v, v)));
   for (const field of $("images").elements) {
@@ -496,10 +506,9 @@ function fillSettings() {
     else field.value = Array.isArray(value) ? value.join(", ") : (value ?? "");
   }
 }
-async function saveImage(reset) {
-  if (reset && !confirm("Restore image settings from config.yaml?")) return;
+function formValues(form) {
   const values = {};
-  for (const field of $("images").elements) {
+  for (const field of form.elements) {
     if (!field.name) continue;
     values[field.name] =
       field.type === "checkbox"
@@ -514,6 +523,21 @@ async function saveImage(reset) {
                 ? Number(field.value)
                 : field.value;
   }
+  return values;
+}
+$("compact").onsubmit = async (event) => {
+  event.preventDefault();
+  try {
+    await api("auto-compact", "PUT", formValues($("compact")));
+    await refresh(true);
+    toast("Saved Auto Compact settings");
+  } catch (error) {
+    toast(error.message);
+  }
+};
+async function saveImage(reset) {
+  if (reset && !confirm("Restore image settings from config.yaml?")) return;
+  const values = formValues($("images"));
   const submit = $("images").querySelector(".primary");
   submit.disabled = $("resetImage").disabled = true;
   try {
