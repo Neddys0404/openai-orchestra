@@ -359,6 +359,12 @@ class DashboardTests(unittest.IsolatedAsyncioTestCase):
         result = await self.client.put(url, json=params, headers=self.headers)
         self.assertEqual(result.status_code, 200)
         self.assertEqual(ModelManager(self.config).config["auto_compact"]["temperature"], 0.2)
+        saved = ModelManager(self.config).config["auto_compact"]
+        self.assertEqual((saved["min_prompt_tokens"],saved["min_reduction_percent"],saved["policy"],saved["timeout_seconds"]),(2048,20,"adaptive",60))
+        params.update(min_prompt_tokens=0,min_reduction_percent=30,policy="when_loaded")
+        result=await self.client.put(url,json=params,headers=self.headers)
+        self.assertEqual(result.status_code,200)
+        self.assertEqual(ModelManager(self.config).config["auto_compact"]["policy"],"when_loaded")
         params["execution_model_id"] = "auto"
         result = await self.client.put(url, json=params, headers=self.headers)
         self.assertIn(result.status_code, (409, 422))

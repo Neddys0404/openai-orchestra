@@ -180,9 +180,11 @@ auto_compact:
   enabled: true
   compaction_model_id: classifier
   execution_model_id: local-chat
-  min_prompt_tokens: 128
+  min_prompt_tokens: 2048
+  min_reduction_percent: 20
+  policy: adaptive
   temperature: 0.1
-  timeout_seconds: 30
+  timeout_seconds: 60
   fallback_to_original: true
   debug_logging: false
   # system_prompt: "Override prompts/compact.txt here."
@@ -270,7 +272,20 @@ Chat requests using `auto`, `gateway` or no model go to `execution_model_id`. Fo
 
 Legacy routing settings are accepted on startup. Set both IDs explicitly before upgrading if the destination matters. In their absence, Orchestra uses `routes.chat.model` or the first registered non-classifier model for execution and the old `gateway.classifier_model` or execution model for compaction. Remove unused classifier labels, timeouts, route keywords and the optional `image_gen` route. Route names still work as explicit aliases. The supplied [compaction prompt](ai-gateway/prompts/compact.txt) can be edited in Settings or overridden with `auto_compact.system_prompt`.
 
-Token thresholds and reductions are estimates. Code-like input and multiple text parts bypass compaction. Check the compactor’s fidelity on your workload. A timeout includes startup. Failed or invalid compaction falls back to the original unless `fallback_to_original: false`. A remote compactor receives user text. Switching models can add latency even when the prompt shrinks. Enable debug logging to see estimates, timings and fallback events.
+#### Compaction cost controls
+
+Existing YAML values take precedence. For the new defaults on an upgraded gateway, open **Settings → Auto Compact Mode** and save the following values.
+
+| Setting | Default | Behavior |
+| --- | --- | --- |
+| Minimum Input Tokens for Compaction | 2048 | Counts estimated user and assistant text, including history. Set to 0 to remove this threshold. |
+| Minimum Token Reduction | 20% | Keep the original if the rewritten text saves less. This check happens after inference. |
+| Compaction Policy | Adaptive | Estimate the time saved before starting the compactor. |
+| Compaction timeout | 60 seconds | Covers startup and inference. |
+
+**Always** attempts eligible requests at or above the threshold. **When Loaded** checks readiness without starting a model. **Adaptive** compares the cost of loading, switching and rewriting with the time saved processing fewer input tokens. It favors keeping the execution model resident. It uses recent in-process measurements where available, including prompt processing rates reported by the backend, and conservative estimates otherwise. It may skip even long requests. Use Always to measure a new compactor on representative input, then switch back to Adaptive. Estimates reset on restart.
+
+Only the final user text is eligible for rewriting. Prior turns, tools, tool results, system and developer messages and attachments stay intact. Code-like turns and multiple text parts bypass rewriting. The reduction percentage applies to the rewritten text. Failed or invalid compaction falls back to the original unless `fallback_to_original: false`. A remote compactor receives user text. Check **Logs** for decisions, timing, reduction and fallback reasons. A skipped compaction never starts the compactor. Other roles, such as a configured image prompt refiner, can independently use the same model.
 
 ### Lifecycle and resource management
 
@@ -369,7 +384,7 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
   -d '{"prompt":"A reading nook in morning light","size":"1024x1024","seed":42,"n":1,"response_format":"url"}'
 ```
 
-The direct endpoint runs one job without classification or refinement. The default output is `b64_json`. Signed URLs work without a bearer token until expiration (300 seconds by default). Treat them as private. Set `image_generation.base_url` to the public origin behind a proxy. Signing uses `signed_url_secret` or the gateway API key. Choose the advertised image ID or an alias such as `gpt-image-1` in your client's image settings.
+The direct endpoint runs one job without classification or refinement. Chat clients can also send the configured image model ID or its alias to `/v1/chat/completions` with a descriptive final user message to generate an image directly. This explicit route skips compaction, detection and refinement and requires the image backend to be enabled. The default output is `b64_json`. Signed URLs work without a bearer token until expiration (300 seconds by default). Treat them as private. Set `image_generation.base_url` to the public origin behind a proxy. Signing uses `signed_url_secret` or the gateway API key. Choose the advertised image ID or an alias such as `gpt-image-1` in your client's image settings.
 
 ### Universal images through chat
 
@@ -401,9 +416,15 @@ curl -N "$base/v1/chat/completions" -H "$auth" -H 'Content-Type: application/jso
 3. **Invoke the backend.** The gateway validates the assistant’s `generate_image` arguments and runs sd-cli. The tool accepts `prompt`, optional `negative_prompt`, paired `width` and `height`, `seed` and `count`. Clients do not need to execute this tool.
 4. **Return the result.** The gateway returns signed links. For mixed tasks, it sends the results back to the conversational model to finish the response. A remote execution model may therefore receive signed links.
 
+#### Verify routing in the dashboard
+
+Open **Logs** and send a short mixed request through `auto`, such as “Generate a watercolor of a lighthouse and write a one-line caption.” With the default threshold and Auto Compact enabled, look for `Auto Compact skipped reason=below_minimum_threshold`. The execution model still receives the image capability.
+
+For a model-initiated image, follow `Image capability injected`, `Image invocation received`, and `Image validated`. Check for `generated=1 success=True` and open the signed link in the response to verify delivery. A standalone request sent directly to the image backend skips the conversational tool events.
+
 #### Compatibility and retries
 
-- `invocation_mode: automatic` prefers native tools. Set `supports_tools: false` on a model for [structured calls](ai-gateway/prompts/structured.txt), or force `native` or `structured` globally. Structured commands must occupy the entire assistant turn. Quoted examples and fenced code do not execute.
+- `invocation_mode: automatic` prefers native tools and also accepts a standalone structured invocation. A native tool rejection or an explicit report of unavailable image tools can trigger one structured retry. Set `supports_tools: false` on a model for [structured calls](ai-gateway/prompts/structured.txt), or force `native` or `structured` globally. Structured commands must occupy the entire assistant turn. Quoted examples and fenced code do not execute.
 - Client-owned `generate_image` tools, forced tool choices, non-text response formats and multiple text choices bypass internal tool injection.
 - Image-capable streams buffer model turns and emit SSE keepalives before delivering final deltas. Other streams pass through. Usage reflects the final model response.
 - Debug logging records statistics. Raw sd-cli output may contain prompts and requires explicit `image_generation.log_prompts: true`.

@@ -505,7 +505,7 @@ function fillSettings() {
   for (const field of $("compact").elements) {
     if (!field.name) continue;
     const value = data.auto_compact[field.name];
-    if (field.tagName === "SELECT") field.replaceChildren(...options());
+    if (field.name.endsWith("_model_id")) field.replaceChildren(...options());
     if (field.type === "checkbox") field.checked = value;
     else field.value = value;
   }

@@ -220,14 +220,16 @@
               <span class="settingTitle"><strong>Auto Compact Mode</strong><span id="compactRoute"></span></span>
               <span class="pill" id="compactStatus"></span>
             </summary>
-            <p>Auto always uses the execution model. Enable compaction to shorten longer prompts first.</p>
+            <p>Auto always uses the execution model. Set the minimum input to 0 to disable the token threshold. Adaptive skips compaction when its estimated cost exceeds the savings.</p>
             <form id="compact">
               <div class="fields">
                 <label class="check wide">Auto Compact Mode<input type="checkbox" name="enabled" /></label>
-                <label>Compaction model<select name="compaction_model_id" required></select></label>
+                <label>Compactor Model<select name="compaction_model_id" required></select></label>
                 <label>Execution model<select name="execution_model_id" required></select></label>
                 <label class="wide">Compaction system prompt<textarea name="system_prompt" rows="9" required></textarea></label>
-                <label>Minimum prompt length (estimated tokens)<input type="number" min="0" name="min_prompt_tokens" required /></label>
+                <label>Minimum Input Tokens for Compaction<input type="number" min="0" name="min_prompt_tokens" required /></label>
+                <label>Minimum Token Reduction (%)<input type="number" min="0" max="100" step="any" name="min_reduction_percent" required /></label>
+                <label>Compaction Policy<select name="policy"><option value="adaptive">Adaptive</option><option value="when_loaded">When Loaded</option><option value="always">Always</option></select></label>
                 <label>Temperature<input type="number" min="0" max="2" step="any" name="temperature" required /></label>
                 <label>Compaction timeout (s)<input type="number" min="0.01" step="any" name="timeout_seconds" required /></label>
                 <label class="check">Debug logging<input type="checkbox" name="debug_logging" /></label>

@@ -206,6 +206,11 @@ async def _result(chat, session_id, original):
         await session_manager.save(
             session_id, original + [c["message"] for c in reply["choices"]]
         )
+    if chat.urls:
+        logger.info(
+            "Orchestration %s",
+            f"Image response ready model={chat.name} images={len(chat.urls)} stream={bool(chat.payload.get('stream'))}",
+        )
     return reply
 
 

@@ -26,9 +26,11 @@ class AutoCompact(Options):
     enabled: bool = True
     compaction_model_id: str
     execution_model_id: str
-    min_prompt_tokens: int = Field(128, ge=0)
+    min_prompt_tokens: int = Field(2048, ge=0)
+    min_reduction_percent: float = Field(20, ge=0, le=100)
+    policy: Literal["always", "when_loaded", "adaptive"] = "adaptive"
     temperature: float = Field(0.1, ge=0, le=2)
-    timeout_seconds: float = Field(30, gt=0, le=86400)
+    timeout_seconds: float = Field(60, gt=0, le=86400)
     fallback_to_original: bool = True
     system_prompt: str = Field(prompt("compact"), min_length=1)
 

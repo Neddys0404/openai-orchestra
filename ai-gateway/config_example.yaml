@@ -20,9 +20,11 @@ auto_compact:
   enabled: true
   compaction_model_id: classifier
   execution_model_id: chat
-  min_prompt_tokens: 128
+  min_prompt_tokens: 2048
+  min_reduction_percent: 20
+  policy: adaptive  # adaptive, when_loaded or always
   temperature: 0.1
-  timeout_seconds: 30
+  timeout_seconds: 60
   fallback_to_original: true
   debug_logging: false
   # system_prompt: "Override prompts/compact.txt here."
@@ -122,7 +124,7 @@ image_generation:
     log_prompts: false  # Raw sd-cli output can include prompts.
     # system_prompt: "Override prompts/image.txt here."
     # Advertised through /v1/models for clients such as Odysseus. This ID is for
-    # the Images API only; do not select it for chat completions.
+    # direct image generation via Images or Chat Completions.
     model: qwen-image-2512
     # Compatibility ID for clients that only auto-detect OpenAI image-model names.
     aliases: ["gpt-image-1"]

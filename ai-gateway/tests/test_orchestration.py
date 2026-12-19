@@ -41,7 +41,10 @@ URL = "https://gateway.test/signed.png"
 class ChatTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.auto = dict(
-            compaction_model_id="small", execution_model_id="big", min_prompt_tokens=3
+            compaction_model_id="small",
+            execution_model_id="big",
+            min_prompt_tokens=3,
+            policy="always",
         )
         self.images = dict(enabled=True, model="paint")
         models = {k: {"endpoint": "http://local"} for k in ("small", "big")}
@@ -298,12 +301,9 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         self.config.pop("auto_compact")
         self.config["gateway"] = {"classifier_model": "small"}
         self.config["routes"] = {"chat": {"model": "big"}}
-        self.infer.side_effect = [answer("Test alpha"), answer("result")]
         await self.post("Please " * 160 + "test alpha", "auto")
-        self.assertEqual(
-            [x.args[1]["model"] for x in self.infer.await_args_list], ["small", "big"]
-        )
-        self.assertEqual(self.body["messages"][-1]["content"], "Test alpha")
+        self.infer.assert_awaited_once()
+        self.assertEqual(self.body["model"], "big")
 
     async def test_image_only_routes_and_switches(self):
         self.images.update(model_initiated=False)
@@ -529,4 +529,96 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("tools", self.body)
         self.assertEqual(str(self.body).count(self.images["system_prompt"]), 1)
         self.assertIn("<generate_image>", self.body["messages"][0]["content"])
+        self.paint.assert_awaited_once()
+
+    async def test_threshold_and_history(self):
+        self.auto.update(min_prompt_tokens=2048, policy="always")
+        await self.post("one " * 681, "auto")
+        self.endpoint.assert_awaited_once_with("big")
+        self.assertEqual(self.body["messages"][-1]["content"], "one " * 681)
+        self.infer.side_effect = [answer("test"), answer("ok")]
+        turns = [
+            dict(role="user", content="old " * 2100),
+            dict(role="assistant", content="ok"),
+            dict(role="user", content="please please test"),
+        ]
+        await self.post("", "auto", messages=turns)
+        self.assertEqual(self.body["messages"][-3:-1], turns[:-1])
+        self.assertEqual(self.body["messages"][-1]["content"], "test")
+        self.assertEqual(
+            self.infer.await_args_list[-2].args[1]["messages"][-1], turns[-1]
+        )
+
+    async def test_zero_threshold_ratio_and_timeout(self):
+        self.auto.update(min_prompt_tokens=0, min_reduction_percent=80)
+        self.infer.side_effect = [answer("one two"), answer("ok")]
+        await self.post("one two three", "auto")
+        self.assertEqual(self.body["messages"][-1]["content"], "one two three")
+        self.auto.update(timeout_seconds=0.01)
+
+        async def slow(name):
+            if name == "small":
+                await asyncio.sleep(0.5)
+            return "http://test"
+
+        self.endpoint.side_effect = slow
+        self.infer.side_effect = None
+        await self.post("hey", "auto")
+        self.assertEqual(self.body["messages"][-1]["content"], "hey")
+
+    async def test_when_loaded_never_starts(self):
+        self.auto.update(policy="when_loaded")
+        with patch.object(
+            model_manager, "is_running", AsyncMock(side_effect=[False, True])
+        ):
+            await self.post("one two three", "auto")
+            self.infer.assert_awaited_once()
+            self.infer.side_effect = [answer("one"), answer("ok")]
+            await self.post("one two three", "auto")
+            self.assertEqual(self.body["messages"][-1]["content"], "one")
+            self.assertEqual(
+                [c.args[0] for c in self.endpoint.await_args_list], ["big", "big"]
+            )
+
+    async def test_adaptive_cost(self):
+        self.auto.update(policy="adaptive")
+        with patch.object(
+            model_manager,
+            "states",
+            {"small": {"state": "unloaded"}, "big": {"state": "ready"}},
+        ) as states:
+            await self.post("one " * 3000, "auto")
+            self.endpoint.assert_awaited_once_with("big")
+            states["small"].update(state="ready", compact_tps=1000, compact_ratio=0.6)
+            states["big"].update(prefill_tps=100)
+            self.infer.side_effect = [answer("one"), answer("ok")]
+            await self.post("one " * 3000, "auto")
+            self.assertEqual(self.body["messages"][-1]["content"], "one")
+
+    async def test_dedicated_id(self):
+        self.images["aliases"] = ["picture"]
+        for name in ("paint", "picture"):
+            r = await self.post("A mountain", name)
+            self.assertIn(URL, r.text)
+        self.infer.assert_not_awaited()
+        self.assertEqual(self.paint.await_count, 2)
+
+    async def test_tool_followup_after_silent_native_failure(self):
+        turns = [
+            dict(role="user", content="Build a site and generate an image"),
+            dict(role="assistant", content=None, tool_calls=[{"id": "x"}]),
+            dict(role="tool", tool_call_id="x", content="ready"),
+        ]
+        self.infer.side_effect = [
+            answer("No image generation tool is available."),
+            answer(BLOCK),
+            answer("Done"),
+        ]
+        r = await self.post("", "auto", messages=turns, stream=True)
+        self.assertIn(URL, r.text)
+        self.assertNotIn("generate_image", r.text)
+        self.assertEqual(
+            self.infer.await_args_list[0].args[1]["tools"][-1]["function"]["name"],
+            "generate_image",
+        )
         self.paint.assert_awaited_once()

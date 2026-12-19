@@ -15,6 +15,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from api.images import generate_image
+from llm.eligibility import evaluate, observe
 from llm.prompt_refiner import ImagePromptRefiner
 from managers.router_manager import AUTO, STRUCTURED, settings, text_models
 
@@ -100,6 +101,21 @@ def intent(text):
     return "uncertain" if re.search(rf"\b(?:{VISUAL}|{RENDER})\b", value) else "text"
 
 
+def event(message):
+    logger.info("Orchestration %s", message)
+
+
+def message_text(message):
+    content = message.get("content")
+    if isinstance(content, str):
+        return [content]
+    return [
+        p["text"]
+        for p in content or []
+        if p.get("type") == "text" and isinstance(p.get("text"), str)
+    ]
+
+
 def tokens(text):
     # Portable approximation for engines without a tokenizer endpoint.
     return len(re.findall(r"\w{1,5}|[^\w\s]", text))
@@ -140,14 +156,20 @@ class Chat:
         self.messages = self.payload["messages"]
         self.last = self.messages[-1]
         self.parts = self.last.get("content") if self.last["role"] == "user" else None
-        self.text = (
-            self.parts
-            if isinstance(self.parts, str)
-            else "\n".join(
-                x["text"]
-                for x in self.parts or []
-                if x.get("type") == "text" and isinstance(x.get("text"), str)
-            )
+        self.text = "\n".join(message_text(self.last)) if self.parts else ""
+        self.user_text = next(
+            (
+                "\n".join(message_text(m))
+                for m in reversed(self.messages)
+                if m["role"] == "user"
+            ),
+            "",
+        )
+        self.dedicated = bool(
+            self.config.get("enabled")
+            and payload.get("model")
+            and payload["model"]
+            in [self.config.get("model"), *self.config.get("aliases", [])]
         )
         self.base = str(request.base_url)
         self.key = request.headers.get("idempotency-key")
@@ -168,9 +190,13 @@ class Chat:
         )
         self.alias = payload.get("model") in AUTO
         self.name = (
-            self.auto.execution_model_id
-            if self.alias
-            else router.resolve_model(payload["model"])
+            payload["model"]
+            if self.dedicated
+            else (
+                self.auto.execution_model_id
+                if self.alias
+                else router.resolve_model(payload["model"])
+            )
         )
         self.direct = False
         self.image_only = False
@@ -182,18 +208,34 @@ class Chat:
         if name not in text_models(self.manager):
             raise ValueError("Select a registered text model for orchestration.")
 
-    async def infer(self, name, body):
+    async def infer(self, name, body, *, compact=False):
         self.check(name)
-        endpoint = await self.manager.get_endpoint(name)
-        timeout = self.manager.registry.get(name).timeout
-        return await asyncio.wait_for(
+        model = self.manager.registry.get(name)
+        start = time.monotonic()
+        try:
+            if compact and self.auto.policy == "when_loaded":
+                endpoint = model.endpoint
+            else:
+                endpoint = await self.manager.get_endpoint(name)
+        finally:
+            if compact:
+                self.load_seconds = time.monotonic() - start
+        if compact:
+            self.inference_started = time.monotonic()
+        reply = await asyncio.wait_for(
             self.client.completion(
-                endpoint, {**body, "model": name, "stream": False}, timeout
+                endpoint, {**body, "model": name, "stream": False}, model.timeout
             ),
-            timeout,
+            model.timeout,
         )
+        timings = reply.get("timings") or {}
+        if not compact and isinstance(timings, dict):
+            rate = timings.get("prompt_per_second")
+            if isinstance(rate, (int, float)) and rate > 0:
+                observe(self.manager.states.get(name, {}), "prefill_tps", rate)
+        return reply
 
-    async def internal(self, name, instruction, text, temperature):
+    async def internal(self, name, instruction, text, temperature, *, compact=False):
         reply = await self.infer(
             name,
             {
@@ -204,6 +246,7 @@ class Chat:
                 "temperature": temperature,
                 "n": 1,
             },
+            compact=compact,
         )
         choice = reply["choices"][0]
         msg = choice["message"]
@@ -217,64 +260,103 @@ class Chat:
 
     async def compact(self):
         cfg = self.auto
-        if not cfg.enabled or not self.text.strip():
-            return
-        # Unmarked source code is hard to segment safely. Keep the whole turn.
-        if re.search(
-            r"(?m)^\s*(?:def |class |function |import |from \S+ import |#include |const |let |var |\w+\s*=)|[{};]|\x60\x60\x60",
-            self.text,
-        ):
-            return
-        target = self.last
-        key = "content"
+        name = cfg.compaction_model_id
+        state = self.manager.states.get(name, {})
+        before = tokens(self.text)
+        history = sum(
+            tokens(part)
+            for msg in self.messages[:-1]
+            if msg["role"] in ("assistant", "user") and not msg.get("tool_calls")
+            for part in message_text(msg)
+        )
+        total = before + history
+        target, key = self.last, "content"
         if isinstance(self.parts, list):
             texts = [p for p in self.parts if p.get("type") == "text"]
-            if len(texts) != 1:
-                return
-            target, key = texts[0], "text"
-        before = tokens(self.text)
-        if before < cfg.min_prompt_tokens:
-            return
-        start = time.monotonic()
-        fallback = False
+            if len(texts) == 1:
+                target, key = texts[0], "text"
+        protected = (isinstance(self.parts, list) and key == "content") or re.search(
+            r"(?m)^\s*(?:def |class |function |import |from \S+ import |#include |const |let |var |\w+\s*=)|[{};]|\x60\x60\x60",
+            self.text,
+        )
+        started = time.monotonic()
+        self.load_seconds = 0
+        self.inference_started = None
+        after = before
+        accepted = False
+        decision = None
+        reason = "invalid_config"
         try:
+            decision = await evaluate(
+                self.manager, cfg, total, 0 if protected else before
+            )
+            benefit = (
+                "unknown" if decision.benefit is None else f"{decision.benefit:.3f}s"
+            )
+            event(
+                f"Auto Compact evaluation input_tokens={total} threshold={cfg.min_prompt_tokens} policy={cfg.policy} compactor={name} loaded={state.get('state') == 'ready'} execution={self.name} estimated_benefit={benefit}"
+            )
+            if not decision.run:
+                event(
+                    f"Auto Compact skipped reason={decision.reason} selected=original"
+                )
+                return
+            event(f"Auto Compact started model={name} reason={decision.reason}")
+            reason = "inference_failure"
             result = await asyncio.wait_for(
                 self.internal(
-                    cfg.compaction_model_id,
-                    cfg.system_prompt,
-                    self.text,
-                    cfg.temperature,
+                    name, cfg.system_prompt, self.text, cfg.temperature, compact=True
                 ),
                 cfg.timeout_seconds,
             )
+            after = tokens(result)
+            reason = "invalid_output"
             validate_compact(self.text, result)
-            # A rewrite that removes the visual request can disable the tool
-            # even though the execution model still has it available.
             visual = rf"\b(?:{VISUAL}|{RENDER})\b"
             if re.search(visual, self.text, re.I) and not re.search(
                 visual, result, re.I
             ):
                 raise ValueError("Missing visual requirements")
-            target[key] = result
+            ratio = (before - after) / before
+            observe(state, "compact_ratio", ratio)
+            observe(
+                state,
+                "compact_tps",
+                before / max(0.001, time.monotonic() - self.inference_started),
+            )
+            if 100 * ratio < cfg.min_reduction_percent:
+                reason = "insufficient_reduction"
+            else:
+                target[key] = result
+                accepted = True
+                reason = "none"
         except Exception as exc:
-            fallback = True
+            if isinstance(exc, TimeoutError):
+                reason = "timeout"
             if not cfg.fallback_to_original:
                 raise HTTPException(502, "Prompt compaction failed.") from exc
         finally:
-            after = tokens(target[key])
-            if cfg.debug_logging or fallback:
-                logger.info(
-                    "Orchestration %s",
-                    f"estimated_tokens={before}->{after} reduction={100 * (before - after) / max(1, before):.2f}% compact={cfg.compaction_model_id} execution={self.name} duration={time.monotonic() - start:.3f}s fallback={fallback}",
+            if decision is None or decision.run:
+                now = time.monotonic()
+                inference = (
+                    now - self.inference_started if self.inference_started else 0
+                )
+                event(
+                    f"Auto Compact completed tokens={before}->{after} saved={before - after} reduction={100 * (before - after) / max(1, before):.2f}% load={self.load_seconds:.3f}s inference={inference:.3f}s duration={now - started:.3f}s selected={'compacted' if accepted else 'original'} fallback={reason}"
                 )
 
     async def prepare(self):
         cfg = self.image
         p = self.payload
+        if self.dedicated:
+            if not self.text.strip():
+                raise HTTPException(400, "Image model requires a user description.")
+            self.direct = True
+            return
         enabled = self.config.get("enabled") and cfg.universal
         safe = (
             enabled
-            and self.text.strip()
+            and self.user_text.strip()
             and not any("<generate_image" in str(m) for m in self.messages)
             and not any(
                 m["role"] in ("system", "developer")
@@ -293,7 +375,7 @@ class Chat:
                 if isinstance(t, dict)
             )
         )
-        kind = intent(self.text) if safe else "exclude"
+        kind = intent(self.user_text) if safe else "exclude"
         # Context-dependent turns need the execution model's full history. A
         # standalone classifier cannot prepare those prompts from one turn.
         standalone = (
@@ -303,7 +385,13 @@ class Chat:
         ) and all(m["role"] in ("system", "developer") for m in self.messages[:-1])
         if cfg.debug_logging:
             logger.info("Orchestration %s", f"image_intent={kind} request={self.name}")
-        if safe and cfg.intent_detection and standalone and not p.get("tools"):
+        if (
+            safe
+            and self.text
+            and cfg.intent_detection
+            and standalone
+            and not p.get("tools")
+        ):
             if cfg.detection_model_id and kind in ("direct", "uncertain"):
                 try:
                     label = await asyncio.wait_for(
@@ -324,6 +412,21 @@ class Chat:
             if kind == "direct":
                 self.direct = True
                 return
+        explicit = re.search(
+            rf"\b(?:{RENDER}|(?:generate|create|make|design)\b[^.!?\n]{{0,70}}?\b(?:{VISUAL}))\b",
+            self.user_text,
+            re.I,
+        )
+        forbidden = re.search(
+            r"\b(?:do not|don’t|don't|never|avoid|no)\b.{0,40}\b(?:generate|create|draw|images?|pictures?)\b",
+            self.user_text,
+            re.I,
+        )
+        self.wants_image = bool(
+            explicit
+            and not forbidden
+            and (kind != "exclude" or MIXED.search(self.user_text))
+        )
         self.image_only = standalone and kind == "direct"
         self.check(self.name)
         p["model"] = self.name
@@ -331,7 +434,13 @@ class Chat:
             await self.compact()
         if (
             safe
-            and kind != "exclude"
+            and (
+                kind != "exclude"
+                or self.wants_image
+                and not re.search(
+                    r"(?i)\b(?:code|prompt|script|function)\b", self.user_text
+                )
+            )
             and cfg.model_initiated
             and p.get("n") in (None, 1)
         ):
@@ -348,6 +457,7 @@ class Chat:
     def inject(self, mode):
         body = deepcopy(self.payload)
         body.pop("stream_options", None)
+        event(f"Image capability injected model={self.name} mode={mode}")
         existing = any(
             m["role"] == "system"
             and self.image.system_prompt in str(m.get("content", ""))
@@ -358,9 +468,10 @@ class Chat:
             + "Allowed sizes: "
             + ", ".join(self.config.get("allowed_sizes", ["1024x1024"]))
         )
+        instruction += "\nThe gateway provides image generation. For actual images or required visual assets, use generate_image with a detailed image-only description preserving all visual requirements. Never search for other tools, check GPU availability, install diffusion models or use shell or Python to generate images. For discussion, analysis, code or prompt writing alone, answer in text."
         if mode == "native":
             body["tools"] = [*(body.get("tools") or []), TOOL]
-        else:
+        if mode == "structured" or self.image.invocation_mode == "automatic":
             instruction += "\n" + STRUCTURED
         # Keep the caller's instructions and their order intact. Some chat
         # templates accept only one leading system message.
@@ -401,6 +512,9 @@ class Chat:
             raise ValueError("Unsupported image size or count")
         if args.prompt in self.seen:
             raise ValueError("Duplicate image")
+        event(
+            f"Image validated source={source} engine={self.config.get('model')} prompt_tokens={tokens(args.prompt)} count={args.count} size={size}"
+        )
         self.seen.add(args.prompt)
         start = time.monotonic()
         old = len(self.urls)
@@ -430,11 +544,10 @@ class Chat:
             return self.urls[old:]
         finally:
             n = len(self.urls) - old
-            if self.image.debug_logging or n != args.count:
-                logger.info(
-                    "Orchestration %s",
-                    f"image_detected=true source={source} request={self.name} image={self.config.get('model')} duration={time.monotonic() - start:.3f}s generated={n} success={n == args.count}",
-                )
+            logger.info(
+                "Orchestration %s",
+                f"image_detected=true source={source} request={self.name} image={self.config.get('model')} duration={time.monotonic() - start:.3f}s generated={n} success={n == args.count}",
+            )
 
     async def standalone(self):
         try:
@@ -448,7 +561,7 @@ class Chat:
         if args.count > self.image.max_images:
             raise HTTPException(400, "Too many images requested.")
         cfg = self.manager.config.get("prompt_refiner", {})
-        if cfg.get("enabled"):
+        if cfg.get("enabled") and not self.dedicated:
             try:
                 name = self.router.resolve_model(cfg["model"])
                 endpoint = await self.manager.get_endpoint(name)
@@ -480,6 +593,23 @@ class Chat:
                     or exc.response.status_code not in (400, 422)
                 ):
                     raise
+                self.mode = "structured"
+                body = self.inject(self.mode)
+                history_start = len(body["messages"])
+                reply = await self.infer(self.name, body)
+            candidate = reply["choices"][0]["message"]
+            if (
+                not turn
+                and self.wants_image
+                and self.image.invocation_mode == "automatic"
+                and self.mode == "native"
+                and not candidate.get("tool_calls")
+                and re.search(
+                    r"(?i)(?:no|without|lack|cannot|can't|unable|don't have).{0,60}(?:tool|image generation|generate images)|(?:image generation|generate_image).{0,30}(?:unavailable|not available)",
+                    candidate.get("content") or "",
+                )
+            ):
+                event("Image native capability unavailable, retrying structured mode")
                 self.mode = "structured"
                 body = self.inject(self.mode)
                 history_start = len(body["messages"])
@@ -533,6 +663,7 @@ class Chat:
                     return reply
                 prefix.append(msg["content"])
                 break
+            event(f"Image invocation received model={self.name} mode={self.mode}")
             prefix.append(clean)
             truncated = choice.get("finish_reason") in ("length", "content_filter")
             msg["content"] = clean
@@ -555,7 +686,10 @@ class Chat:
                 elif (
                     blocks
                     and not internal
-                    and self.mode == "structured"
+                    and (
+                        self.mode == "structured"
+                        or self.image.invocation_mode == "automatic"
+                    )
                     and not remainder
                 ):
                     raw = blocks
@@ -580,6 +714,7 @@ class Chat:
                 RuntimeError,
                 OSError,
             ):
+                event("Image invocation failed during validation or generation")
                 errors.append(
                     "Image generation failed. Check the image arguments and backend."
                 )
