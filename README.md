@@ -15,7 +15,7 @@ test -e ai-gateway/config.yaml || cp ai-gateway/config_example.yaml ai-gateway/c
 export AI_GATEWAY_API_KEY="$(ai-gateway/.venv/bin/python -c 'import secrets; print(secrets.token_urlsafe(32))')"
 ```
 
-**Edit `ai-gateway/config.yaml` before starting.** The [full template](ai-gateway/config_example.yaml) includes example host paths and enables image generation. If you only need text, use the example below or disable `image_generation.enabled` and `prompt_refiner.enabled`. Enabled image paths are checked at startup.
+**Edit `ai-gateway/config.yaml` before starting.** The [full template](ai-gateway/config_example.yaml) includes example host paths and enables image generation. If you only need text, use the example below or disable `image_generation.enabled`. Enabled image paths are checked at startup.
 
 Start one worker. Keep the same API key available to your client. The command runs in the foreground.
 
@@ -80,7 +80,7 @@ dashboard:
 
 ### Switch models and edit launch parameters
 
-1. Select an **API model ID** in Launch settings. Existing IDs must be managed local models on `localhost` or `127.0.0.1` with an explicit port. The classifier is editable like other local models. **Rename** unloads the model and updates references, including Auto Compact, detection, refinement and routes. Update clients that directly use the old ID. External servers stay outside launch control.
+1. Select an **API model ID** in Launch settings. Existing IDs must be managed local models on `localhost` or `127.0.0.1` with an explicit port. The classifier is editable like other local models. **Rename** unloads the model and updates references, including Auto Compact and routes. Update clients that directly use the old ID. External servers stay outside launch control.
 2. Search the **Model library** and choose a file. Orchestra scans nested directories, groups complete split GGUF sets and hides projector files, symlinks and partial downloads. File extensions select llama.cpp or Basalt. Check that the weights are compatible with the engine before loading.
 3. Adjust context length, idle timeout and engine parameters. GGUF supports GPU layers, CPU threads, batch size and an optional adjacent `mmproj*.gguf`. Basalt supports GPU index, KV format and dynamic vision. Advanced settings also supply sampling defaults. Explicit API request values take priority. Changing files builds a new profile. Review the settings before saving, especially if the YAML uses custom engine flags.
 4. **Save** unloads the selected managed server and applies the new profile on next request. **Save & load** also starts the engine immediately and restores the previous definition if startup fails. Changes wait for active requests and streams. The square stop button unloads the selected managed process. **Restore original** reverts to the profile before the first edit.
@@ -95,7 +95,7 @@ Choose a file and its launch settings, then click **Add ID**. Enter a unique pub
 
 1. Open **Overview → Launch settings** and select the **API model ID**.
 2. Click **Delete ID** and confirm the name. This works for managed local models defined in YAML or added through the dashboard.
-3. If the dashboard lists dependencies, reassign them before retrying. Check Auto Compact, image intent detection, prompt refinement and route aliases. For example, select and save a different compaction model before deleting the current one.
+3. If the dashboard lists dependencies, reassign them before retrying. Check Auto Compact and route aliases. For example, select and save a different compaction model before deleting the current one.
 
 The gateway waits for active requests to finish, unloads the managed server and removes the ID from `/v1/models` and `config.yaml`. It also removes the saved launch settings, restore point and any route with the same name that points to that ID. Update clients that use the deleted ID.
 
@@ -119,9 +119,8 @@ The dashboard stores only a SHA-256 digest in `credential.json` in the private s
 
 | Group | What you can configure |
 | --- | --- |
-| General | Enable universal chat images, check the configured image model, set the per-request image limit and enable debug statistics. |
-| Intent Detection | Route standalone image requests using local rules or an optional detection model. |
-| Model-Initiated Generation | Allow the conversational model to call `generate_image`, choose the invocation mode and edit the invocation system prompt. |
+| General | Enable the internal tool, select the configured sd-cli engine and primary image ID, and set the per-request image limit. Selecting an alias changes the advertised primary ID and preserves the other names. Weight paths stay in YAML. |
+| Internal tools | Check backend availability and per-model compatibility, choose the calling mode and edit the capability instructions. |
 | Sampling and Hardware | Expand to set the sampler, steps, CFG scale, flow shift, resolutions, timeout, CPU threads, VRAM budget and offloading. |
 
 The **Image generation invocation system prompt** goes to the conversational LLM. Orchestra passes the resulting visual description and generation parameters to the image backend. Saving applies the instructions to subsequent requests without a restart. The YAML key remains `image_generation.system_prompt`.
@@ -285,7 +284,7 @@ Existing YAML values take precedence. For the new defaults on an upgraded gatewa
 
 **Always** attempts eligible requests at or above the threshold. **When Loaded** checks readiness without starting a model. **Adaptive** compares the cost of loading, switching and rewriting with the time saved processing fewer input tokens. It favors keeping the execution model resident. It uses recent in-process measurements where available, including prompt processing rates reported by the backend, and conservative estimates otherwise. It may skip even long requests. Use Always to measure a new compactor on representative input, then switch back to Adaptive. Estimates reset on restart.
 
-Only the final user text is eligible for rewriting. Prior turns, tools, tool results, system and developer messages and attachments stay intact. Code-like turns and multiple text parts bypass rewriting. The reduction percentage applies to the rewritten text. Failed or invalid compaction falls back to the original unless `fallback_to_original: false`. A remote compactor receives user text. Check **Logs** for decisions, timing, reduction and fallback reasons. A skipped compaction never starts the compactor. Other roles, such as a configured image prompt refiner, can independently use the same model.
+Only the final user text is eligible for rewriting. Prior turns, tools, tool results, system and developer messages and attachments stay intact. Code-like turns and multiple text parts bypass rewriting. The reduction percentage applies to the rewritten text. Failed or invalid compaction falls back to the original unless `fallback_to_original: false`. A remote compactor receives user text. Check **Logs** for decisions, timing, reduction and fallback reasons. A skipped compaction never starts the compactor.
 
 ### Lifecycle and resource management
 
@@ -293,7 +292,7 @@ Only the final user text is eligible for rewriting. Prior turns, tools, tool res
 - `startup_timeout` limits model startup. `timeout` sets the upstream request timeout and defaults to `gateway.request_timeout`. Timeouts are in seconds.
 - The chat and completion semaphore limits admitted requests. One shared lock serializes inference and image jobs. Streams retain the lock through completion or disconnect.
 - A new managed launch stops other nonpersistent servers first. Idle checks run every five seconds. Per-model `idle_timeout_seconds` overrides the gateway setting. Graceful shutdown stops owned process groups. Externally started servers remain under operator control.
-- Set `cpu_only: true` for a CPU compactor on a separate port to hide CUDA devices and avoid evicting the GPU model on launch. Set `persistent: true` to keep it warm. Persistent GPU models can prevent another model from fitting. A persistent Basalt process blocks other managed answer-model launches. GPU image jobs release all owned models. CPU-only jobs keep them loaded.
+- Set `cpu_only: true` for a CPU compactor on a separate port to hide CUDA devices and avoid evicting the GPU model on launch. Set `persistent: true` to keep it warm. Persistent GPU models can prevent another model from fitting. A persistent Basalt process blocks other managed answer-model launches. GPU image jobs release managed GPU models, including pinned ones. Explicit CPU-only servers stay running. CPU-only jobs keep them loaded.
 
 ## Install Basalt and Qwen4
 
@@ -365,7 +364,7 @@ PY
 | Endpoint | Behavior |
 | --- | --- |
 | `GET /v1/models` | Lists registered IDs, plus `auto` and enabled image IDs. Route aliases are not added separately. |
-| `POST /v1/chat/completions` | Chat, Auto Compact Mode, universal images and optional SSE streaming. Support for tools, schemas and multimodal input depends on the selected engine and model. |
+| `POST /v1/chat/completions` | Chat, Auto Compact Mode, internal image tools and optional SSE streaming. Support for tools, schemas and multimodal input depends on the selected engine and model. |
 | `POST /v1/completions` | Legacy text completion with a string prompt, explicit registry ID and optional streaming or `suffix`. |
 | `POST /v1/images/generations` | Direct image generation using the configured diffusion runtime. |
 | `GET /health` | Gateway status, model state, managed processes and request activity. |
@@ -384,20 +383,11 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
   -d '{"prompt":"A reading nook in morning light","size":"1024x1024","seed":42,"n":1,"response_format":"url"}'
 ```
 
-The direct endpoint runs one job without classification or refinement. Chat clients can also send the configured image model ID or its alias to `/v1/chat/completions` with a descriptive final user message to generate an image directly. This explicit route skips compaction, detection and refinement and requires the image backend to be enabled. The default output is `b64_json`. Signed URLs work without a bearer token until expiration (300 seconds by default). Treat them as private. Set `image_generation.base_url` to the public origin behind a proxy. Signing uses `signed_url_secret` or the gateway API key. Choose the advertised image ID or an alias such as `gpt-image-1` in your client's image settings.
+The direct endpoint runs one job. Chat clients can also send the configured image model ID or its alias to `/v1/chat/completions` with a descriptive final user message to generate an image directly. This explicit route skips conversational inference and requires the image backend to be enabled. The default output is `b64_json`. Signed URLs work without a bearer token until expiration (300 seconds by default). Treat them as private. Set `image_generation.base_url` to the public origin behind a proxy. Signing uses `signed_url_secret` or the gateway API key. Choose the advertised image ID or an alias such as `gpt-image-1` in your client's image settings.
 
-### Universal images through chat
+### Internal image tool for chat
 
-Enable `image_generation.enabled` and `image_generation.universal` to make images available through registered chat models and routes. Intent detection and model invocation work independently.
-
-| Intent detection | Model-initiated generation | Chat behavior |
-| --- | --- | --- |
-| On | On | Standalone image requests can go directly to generation. Mixed tasks can use the image tool. |
-| On | Off | Only requests routed directly by the detector can generate images. |
-| Off | On | The conversational model decides whether to invoke the tool. |
-| Off | Off | Chat runs without automatic image generation. |
-
-Disabling `universal` turns off both paths. The direct Images API remains available while the image backend is enabled. It generates one image per request. For chat, `max_images` limits the number of invocations and total images per request (1–8).
+Enable `image_generation.enabled` and `image_generation.universal` in the [template](ai-gateway/config_example.yaml). The selected chat model decides whether to call `generate_image`. The gateway runs it locally. No MCP server or client tool registration is required. Disabling **Internal image generation** in Settings leaves explicit image IDs and the Images API available.
 
 ```bash
 base=http://127.0.0.1:8000
@@ -411,23 +401,32 @@ curl -N "$base/v1/chat/completions" -H "$auth" -H 'Content-Type: application/jso
 
 #### How the gateway handles an image request
 
-1. **Detect intent.** English request patterns identify standalone candidates. Set `detection_model_id` to consult a text model on candidates. Confirmed standalone requests can use the optional `prompt_refiner` and skip Auto Compact.
-2. **Prepare the conversation.** Mixed or context-dependent requests go to the selected conversational model. On `auto`, eligible prompts pass through compaction first. The gateway adds the [invocation instructions](ai-gateway/prompts/image.txt) and the applicable calling mechanism to the execution request.
-3. **Invoke the backend.** The gateway validates the assistant’s `generate_image` arguments and runs sd-cli. The tool accepts `prompt`, optional `negative_prompt`, paired `width` and `height`, `seed` and `count`. Clients do not need to execute this tool.
-4. **Return the result.** The gateway returns signed links. For mixed tasks, it sends the results back to the conversational model to finish the response. A remote execution model may therefore receive signed links.
+1. Resolve the chat model. For `auto`, finish eligible compaction before registering tools. The compactor receives only its instructions and the text to compress.
+2. The [request dispatcher](ai-gateway/tools/internal.py) checks backend files, honors client tool constraints and appends the internal function to the copied tool list. Client and MCP functions retain their names and remain client-owned. The [capability instructions](ai-gateway/prompts/image.txt) supplement existing system and developer messages.
+3. The selected model can answer normally, call a client function or request images. Normal text takes one execution turn. Only granted calls execute. The dispatcher checks IDs, JSON, sizes and the combined `max_images` limit (1–8) before running a batch. The model supplies a detailed `prompt` and optionally `negative_prompt`, paired `width` and `height`, `count` and `seed`. Omitted dimensions use the request size or first allowed size.
+4. The existing request lock covers inference and sd-cli. GPU jobs release gateway-owned GPU models before launch. The gateway checks PNG structure, dimensions and checksums, then returns signed links in assistant text. Some engines pad to a multiple of 16 pixels. Clients can open the URLs even if they lack inline rendering. Use the Images API for base64.
+5. For mixed tasks the model sets `continue_text: true` to request one final inference turn with signed results and no internal tools. Image-only calls finish immediately. When external calls accompany images the client receives those calls alongside the links and controls the next turn.
+
+To add another tool, implement availability, instructions, a strict argument model, schema, batch validation, execution, error and result formatting alongside `GenerateImage`. Register the unique name in `REGISTRY` and test collisions, cancellation and resource limits. Never dispatch a name to a shell or to the experimental local tool endpoints.
+
+#### Upgrade from image routing
+
+Back up the private YAML. Keep the image paths, sampling options, custom instructions, `universal`, `invocation_mode` and `max_images`. Remove the obsolete top-level `prompt_refiner` section and its custom template if unused. Under `image_generation`, remove `intent_detection` and `detection_model_id`. If `model_initiated: false`, set `universal: false` before removing that key to preserve the opt-out. Saving image settings migrates these three image keys. Review custom prompts for obsolete dispatch instructions. Restart the service or rebuild the Docker image after upgrading.
+
+There is no separate classifier or refiner inference. A standalone image request through chat now uses the selected model to create the visual prompt. Choose an explicit image ID to skip that step.
 
 #### Verify routing in the dashboard
 
 Open **Logs** and send a short mixed request through `auto`, such as “Generate a watercolor of a lighthouse and write a one-line caption.” With the default threshold and Auto Compact enabled, look for `Auto Compact skipped reason=below_minimum_threshold`. The execution model still receives the image capability.
 
-For a model-initiated image, follow `Image capability injected`, `Image invocation received`, and `Image validated`. Check for `generated=1 success=True` and open the signed link in the response to verify delivery. A standalone request sent directly to the image backend skips the conversational tool events.
+For a model-initiated image, follow `InternalTools injected`, `InternalTools received`, and `Image validated`. Check for `generated=1 success=True` and open the signed link in the response to verify delivery. A standalone request sent directly to the image backend skips the conversational tool events.
 
 #### Compatibility and retries
 
-- `invocation_mode: automatic` prefers native tools and also accepts a standalone structured invocation. A native tool rejection or an explicit report of unavailable image tools can trigger one structured retry. Set `supports_tools: false` on a model for [structured calls](ai-gateway/prompts/structured.txt), or force `native` or `structured` globally. Structured commands must occupy the entire assistant turn. Quoted examples and fenced code do not execute.
+- llama.cpp, Basalt and remote OpenAI-compatible endpoints share the Chat Completions adapter. Native support depends on the model and template. Dashboard status reflects configuration and file availability, not a successful test inference. Automatic mode tries native calls first and retries once with [structured calls](ai-gateway/prompts/structured.txt) on HTTP 400 or 422. Set `supports_tools: false` on a model that ignores tools to use structured mode directly. Forced native mode marks that model unsupported. Only a standalone tagged block in structured mode executes. Plain JSON, reasoning and quoted examples cannot trigger generation.
 - Client-owned `generate_image` tools, forced tool choices, non-text response formats and multiple text choices bypass internal tool injection.
-- Image-capable streams buffer model turns and emit SSE keepalives before delivering final deltas. Other streams pass through. Usage reflects the final model response.
-- Debug logging records statistics. Raw sd-cli output may contain prompts and requires explicit `image_generation.log_prompts: true`.
+- Tool-enabled streams accumulate upstream name and argument fragments by index and ID. The gateway waits for a finish reason and `[DONE]` before dispatch. SSE comments keep the connection alive until final deltas arrive. This delays visible text on ordinary tool-enabled turns. Other streams pass through. Usage reflects the final model response.
+- Logs show inference, dispatch, GPU transition and combined sd-cli load and generation time. Raw sd-cli output may contain prompts and requires explicit `image_generation.log_prompts: true`.
 - Reuse an `Idempotency-Key` with the same chat payload and credentials on retries. Successful links are cached in memory for up to four minutes within their signing lifetime (256 entries, single gateway process). Restarting clears this cache.
 
 ### Experimental local tools

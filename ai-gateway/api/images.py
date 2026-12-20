@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import hashlib
+import logging
 import hmac
 import time
 from dataclasses import dataclass
@@ -28,7 +29,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import FileResponse
 
 from managers.model_manager import model_manager
-from tools.image_tools import ImageGenerator
+from tools.image_tools import ImageGenerator, validate_png
 from .auth import authorize
 from .models import ImageGenerationRequest
 
@@ -140,7 +141,11 @@ async def generate_image(
     output_file: Path | None = None
     try:
         job = image_generator.prepare(prompt, size, negative_prompt, seed)
+        logger = logging.getLogger("api.openai")
+        transition = time.monotonic()
         await model_manager.release_models_for_image_generation()
+        started = time.monotonic()
+        logger.info("Orchestration %s", f"GPU transition duration={started-transition:.3f}s starting sd-cli")
         output_file = job.output_file
         log = job.log_file.open("w", encoding="utf-8")
         log.write(f"Started: {time.time()}\nOutput: {job.output_file}\n\n")
@@ -160,6 +165,8 @@ async def generate_image(
             raise RuntimeError(f"Image generation failed with exit code {process.returncode}.")
         if not output_file.is_file():
             raise RuntimeError("Image generator returned no image.")
+        await asyncio.to_thread(validate_png, output_file, size)
+        logger.info("Orchestration %s", f"sd-cli load_and_generate={time.monotonic()-started:.3f}s PNG validated")
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
     except RuntimeError as error:

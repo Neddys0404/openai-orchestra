@@ -7,10 +7,12 @@ import os
 import re
 import tempfile
 from pathlib import Path
+from typing import Literal
 
 from pydantic import ConfigDict, Field, field_validator
 
-from managers.router_manager import ImageRouting, text_models
+from managers.router_manager import ImageToolSettings, text_models, image_options
+from tools.internal import available, compatibility
 
 from .config import document, save
 
@@ -68,8 +70,10 @@ def rotate_key(control, secret, admin):
     control.events.add("Client API key rotated")
 
 
-class ImageParameters(ImageRouting):
+class ImageParameters(ImageToolSettings):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    model: str | None = None
+    engine: Literal["sd-cli"] = "sd-cli"
     steps: int = Field(40, ge=1, le=500)
     cfg_scale: float = Field(2.5, ge=0, le=100)
     flow_shift: float = Field(3, gt=0, le=100)
@@ -114,10 +118,24 @@ class ImageSettings:
             return None
         fields = ImageParameters.model_fields
         params = ImageParameters().model_dump()
-        params.update({k: self.config[k] for k in fields if k in self.config})
+        params.update(
+            {k: v for k, v in image_options(self.config).items() if k in fields}
+        )
         return {
             "model": self.config.get("model", "Images"),
             "params": params,
+            "available": available(self.config),
+            "models": list(
+                dict.fromkeys(
+                    [self.config.get("model"), *self.config.get("aliases", [])]
+                )
+            ),
+            "compatibility": {
+                name: compatibility(
+                    self.manager.config["models"][name], params["invocation_mode"]
+                )
+                for name in text_models(self.manager)
+            },
             "samplers": list(
                 dict.fromkeys(
                     [*SAMPLERS, self.original.get("sampling_method", "euler")]
@@ -133,8 +151,16 @@ class ImageSettings:
         state["version"] = 1
         state.setdefault(
             "image_original",
-            {k: v for k, v in section.items() if k in ImageParameters.model_fields},
+            {
+                k: v
+                for k, v in image_options(section).items()
+                if k in ImageParameters.model_fields
+            },
         )
+        migrated = image_options(section)
+        section.clear()
+        section.update(migrated)
+        state["image_original"] = image_options(state["image_original"])
         section.update(values)
 
     def update(self, params):
@@ -147,14 +173,24 @@ class ImageSettings:
                 return
             for key in ImageParameters.model_fields:
                 data["image_generation"].pop(key, None)
-            data["image_generation"].update(original)
+            section = data["image_generation"]
+            if "model" not in original:
+                original["model"] = self.config.get("model")
+            section.update(image_options(original))
+            section["aliases"] = [
+                n for n in self.snapshot()["models"] if n != section["model"]
+            ]
         else:
-            if (
-                params.detection_model_id
-                and params.detection_model_id not in text_models(self.manager)
-            ):
-                raise ValueError("Unknown detection model.")
             if params.sampling_method not in self.snapshot()["samplers"]:
                 raise ValueError("Unsupported sampler.")
-            self.stage(data, params.model_dump())
+            values = params.model_dump()
+            if params.model is None:
+                values.pop("model")
+            elif params.model not in self.snapshot()["models"]:
+                raise ValueError("Select a configured image ID.")
+            elif params.model != self.config.get("model"):
+                values["aliases"] = [
+                    n for n in self.snapshot()["models"] if n != params.model
+                ]
+            self.stage(data, values)
         save(self.manager, data)

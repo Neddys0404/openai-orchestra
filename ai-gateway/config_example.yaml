@@ -29,12 +29,6 @@ auto_compact:
   debug_logging: false
   # system_prompt: "Override prompts/compact.txt here."
 
-prompt_refiner:
-  enabled: true
-  model: chat
-  system_prompt_file: prompts/image_prompt_refiner.txt
-  fallback_to_original_prompt: true
-
 models:
   # Optional managed Basalt model. Set routes.coder.model to qwen4-basalt to route coding requests here.
   # qwen4-basalt:
@@ -115,9 +109,7 @@ models:
 image_generation:
     enabled: true
     universal: true
-    intent_detection: true
-    detection_model_id: null
-    model_initiated: true
+    engine: sd-cli
     invocation_mode: automatic  # automatic, native or structured
     max_images: 1
     debug_logging: false

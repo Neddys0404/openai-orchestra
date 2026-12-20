@@ -81,7 +81,7 @@ class ChatCompletionRequest(BaseModel):
     presence_penalty: float | None = None
     frequency_penalty: float | None = None
 
-    # Only for auto image
+    # Optional image size
     size: str | None = None
 
     @field_validator("n")

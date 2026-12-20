@@ -9,7 +9,7 @@ from fastapi import HTTPException
 
 from api import auth, openai
 from app import app
-from llm.orchestration import intent
+
 from managers.model_manager import model_manager
 from managers.router_manager import RouterManager
 from models.registry import ModelRegistry
@@ -46,7 +46,17 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
             min_prompt_tokens=3,
             policy="always",
         )
-        self.images = dict(enabled=True, model="paint")
+        import tempfile, sys
+
+        self.images = dict(
+            enabled=True,
+            model="paint",
+            sd_cli=sys.executable,
+            vae=__file__,
+            llm=__file__,
+            diffusion_model=__file__,
+            output_directory=self.enterContext(tempfile.TemporaryDirectory()),
+        )
         models = {k: {"endpoint": "http://local"} for k in ("small", "big")}
         self.config = dict(
             models=models, image_generation=self.images, auto_compact=self.auto
@@ -147,7 +157,7 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
             "Do not generate an image",
         ):
             await self.post(text)
-            self.assertNotIn("tools", self.body)
+            self.assertIn("tools", self.body)
         self.images["universal"] = False
         await self.post("Draw a castle")
         self.assertEqual(
@@ -156,6 +166,10 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         self.paint.assert_not_awaited()
 
     async def test_direct(self):
+        self.auto["min_prompt_tokens"] = 2048
+        self.infer.side_effect = lambda *_: answer(
+            None, tool_calls=[call(prompt="art")]
+        )
         for model, text in [
             ("auto", "Create a pixel-art medieval village"),
             ("big", "Draw a medieval castle"),
@@ -164,9 +178,12 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
             r = await self.post(text, model)
             self.assertIn(URL, r.text)
         self.assertEqual(self.paint.await_count, 3)
-        self.infer.assert_not_awaited()
+        self.assertEqual(self.infer.await_count, 3)
 
     async def test_retry(self):
+        self.infer.side_effect = lambda *_: answer(
+            None, tool_calls=[call(prompt="art")]
+        )
         for _ in range(2):
             await self.post(
                 "Generate a texture for my game", headers={"Idempotency-Key": "once"}
@@ -175,7 +192,7 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_mixed(self):
         self.infer.side_effect = [
-            answer(None, tool_calls=[call(prompt="hero")]),
+            answer(None, tool_calls=[call(prompt="hero", continue_text=True)]),
             answer("<html>site</html>"),
         ]
         external = {"type": "function", "function": {"name": "weather"}}
@@ -207,20 +224,20 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         ):
             self.infer.side_effect = [answer(text), answer("remaining text")]
             r = await self.post("Make a website")
-            self.assertIn("failed", r.text)
+            self.assertTrue("failed" in r.text or r.status_code == 502)
             self.assertNotIn("<generate_image", r.text)
         self.paint.assert_not_awaited()
 
     async def test_failure(self):
         self.paint.side_effect = HTTPException(502, "generation failed")
-        self.assertEqual((await self.post("Draw a forest")).status_code, 502)
+        self.assertEqual((await self.post("Draw a forest", "paint")).status_code, 502)
         self.infer.side_effect = [
-            answer(None, tool_calls=[call(prompt="hero")]),
+            answer(None, tool_calls=[call(prompt="hero", continue_text=True)]),
             answer("other work"),
         ]
         r = await self.post("Build a website")
         self.assertIn("failed", r.text)
-        self.assertIn("other work", r.text)
+        self.assertNotIn("other work", r.text)
 
     async def test_concurrent(self):
         requests = [
@@ -233,10 +250,6 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         replies = await asyncio.wait_for(asyncio.gather(*requests), 2)
         self.assertEqual([r.status_code for r in replies], [200] * 3)
 
-    def test_intent(self):
-        self.assertEqual(intent("Generate HTML containing an image"), "mixed")
-        self.assertEqual(intent("Generate an image of a dragon"), "direct")
-
     async def test_cancellation_releases_request(self):
         for mock, text in [
             (self.infer, "Please compact this prompt"),
@@ -248,6 +261,7 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
                 started.set()
                 await asyncio.Event().wait()
 
+            self.infer.return_value = answer(None, tool_calls=[call(prompt="fox")])
             mock.side_effect = block
             task = asyncio.create_task(self.post(text, "auto"))
             await asyncio.wait_for(started.wait(), 2)
@@ -257,25 +271,20 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(model_manager._request_lock.locked())
             mock.side_effect = None
 
-    async def test_detection_only_for_candidates(self):
-        self.images.update(detection_model_id="small")
-        await self.post("hello")
-        self.infer.assert_awaited_once()
-        self.infer.return_value = answer("IMAGE")
-        await self.post("A portrait of a lighthouse please")
-        self.assertEqual(self.body["model"], "small")
-        self.paint.assert_awaited_once()
-
     async def test_client_owned_tool(self):
         external = {"type": "function", "function": {"name": "generate_image"}}
-        self.infer.return_value = answer(None, tool_calls=[call(prompt="hero")])
+        self.infer.return_value = answer(
+            None, tool_calls=[call(prompt="hero", continue_text=True)]
+        )
         r = await self.post("Draw a fox", tools=[external])
         self.assertEqual(self.body["tools"], [external])
         self.assertIn("tool_calls", r.text)
         self.paint.assert_not_awaited()
 
     async def test_limit_and_recursion(self):
-        self.infer.return_value = answer(None, tool_calls=[call(prompt="lighthouse")])
+        self.infer.return_value = answer(
+            None, tool_calls=[call(prompt="lighthouse", continue_text=True)]
+        )
         r = await self.post("Build a website", stream=True)
         self.assertIn(URL, r.text)
         self.assertNotIn("generate_image", r.text)
@@ -305,20 +314,6 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         self.infer.assert_awaited_once()
         self.assertEqual(self.body["model"], "big")
 
-    async def test_image_only_routes_and_switches(self):
-        self.images.update(model_initiated=False)
-        for model, text in [
-            ("auto", "Generate an image of a futuristic city."),
-            ("big", "Draw a medieval fantasy castle."),
-        ]:
-            r = await self.post(text, model)
-            self.assertIn(URL, r.text)
-        self.infer.assert_not_awaited()
-        self.assertEqual(self.paint.await_count, 2)
-        await self.post("Build a site")
-        self.assertNotIn("tools", self.body)
-        self.assertEqual(len(self.body["messages"]), 1)
-
     async def test_text_only(self):
         for text in (
             "Write me a prompt for FLUX.2.",
@@ -329,16 +324,12 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
             with self.subTest(text=text):
                 r = await self.post(text)
                 self.assertEqual(r.status_code, 200)
-                self.assertNotIn("tools", self.body)
-                self.assertEqual(
-                    self.body["messages"], [{"role": "user", "content": text}]
-                )
+                self.assertIn("tools", self.body)
+                self.assertEqual(self.body["messages"][-1]["content"], text)
         self.paint.assert_not_awaited()
 
     async def test_invocation_without_detection(self):
-        self.images.update(
-            intent_detection=False, system_prompt="Image helper instructions"
-        )
+        self.images.update(system_prompt="Image helper instructions")
         self.infer.return_value = answer(None, tool_calls=[call(prompt="Blue towers")])
         r = await self.post("Generate an image of a futuristic city.", stream=True)
         self.assertIn(URL, r.text)
@@ -351,7 +342,7 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
     async def test_mixed_explanation(self):
         self.images["system_prompt"] = "Custom invocation prompt"
         self.infer.side_effect = [
-            answer(None, tool_calls=[call(prompt="Green glass")]),
+            answer(None, tool_calls=[call(prompt="Green glass", continue_text=True)]),
             answer("Green glass reflects the canopy."),
         ]
         r = await self.post("Generate a reference image and explain the design.")
@@ -376,9 +367,7 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.infer.await_count, 4)
 
     async def test_history_and_hot_update(self):
-        self.images.update(
-            system_prompt="Invoke for artwork", detection_model_id="small"
-        )
+        self.images.update(system_prompt="Invoke for artwork")
         messages = [
             dict(role="system", content="Keep the original"),
             dict(role="developer", content="Preserve colors"),
@@ -405,11 +394,8 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         self.auto.update(system_prompt="Compact instructions only")
         self.images.update(
             system_prompt="Invocation instructions only",
-            detection_model_id="small",
             debug_logging=True,
         )
-        self.config["models"]["detector"] = {"endpoint": "http://local"}
-        self.images["detection_model_id"] = "detector"
         text = "A detailed reference image of a purple ship"
         compact = "Reference image of a purple ship"
         for engine in ("basalt", "llama.cpp", "remote"):
@@ -420,11 +406,16 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
             outgoing = []
             replies = iter(
                 [
-                    answer("TEXT"),
                     answer(compact),
                     answer(
                         None,
-                        tool_calls=[call(prompt="Purple ship, side view", seed=17)],
+                        tool_calls=[
+                            call(
+                                prompt="Purple ship, side view",
+                                seed=17,
+                                continue_text=True,
+                            )
+                        ],
                     ),
                     answer("Here it is"),
                 ]
@@ -450,7 +441,23 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
                 }
 
                 async def run(*args, **kwargs):
-                    Path(args[args.index("-o") + 1]).write_bytes(b"test")
+                    import zlib, struct
+
+                    def chunk(kind, data):
+                        return (
+                            struct.pack(">I", len(data))
+                            + kind
+                            + data
+                            + struct.pack(">I", zlib.crc32(kind + data))
+                        )
+
+                    header = struct.pack(">IIBBBBB", 1024, 1024, 8, 0, 0, 0, 0)
+                    Path(args[args.index("-o") + 1]).write_bytes(
+                        bytes.fromhex("89504e470d0a1a0a")
+                        + chunk(b"IHDR", header)
+                        + chunk(b"IDAT", zlib.compress(bytes(1025 * 1024)))
+                        + chunk(b"IEND", b"")
+                    )
                     return SimpleNamespace(wait=AsyncMock(), returncode=0)
 
                 with (
@@ -474,14 +481,13 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
                     self.assertIn(URL, r.text)
                     self.assertEqual(
                         [q["model"] for q in outgoing],
-                        ["detector", "small", "answer-model", "answer-model"],
+                        ["small", "answer-model", "answer-model"],
                     )
-                    detector, compactor, chat, resume = outgoing
-                    self.assertIn("Reply IMAGE", detector["messages"][0]["content"])
+                    compactor, chat, resume = outgoing
                     self.assertEqual(
                         compactor["messages"][0]["content"], self.auto["system_prompt"]
                     )
-                    for stage in (detector, compactor, resume):
+                    for stage in (compactor, resume):
                         self.assertNotIn(self.images["system_prompt"], str(stage))
                         self.assertNotIn("tools", stage)
                     self.assertEqual(chat["messages"][-1]["content"], compact)
@@ -520,9 +526,7 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
             request=request,
             response=httpx.Response(400, request=request),
         )
-        self.images.update(
-            intent_detection=False, system_prompt="Custom image invocation instructions"
-        )
+        self.images.update(system_prompt="Custom image invocation instructions")
         self.infer.side_effect = [rejection, answer(BLOCK)]
         r = await self.post("Draw a tower")
         self.assertIn(URL, r.text)
@@ -603,15 +607,14 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         self.infer.assert_not_awaited()
         self.assertEqual(self.paint.await_count, 2)
 
-    async def test_tool_followup_after_silent_native_failure(self):
+    async def test_tool_followup(self):
         turns = [
             dict(role="user", content="Build a site and generate an image"),
             dict(role="assistant", content=None, tool_calls=[{"id": "x"}]),
             dict(role="tool", tool_call_id="x", content="ready"),
         ]
         self.infer.side_effect = [
-            answer("No image generation tool is available."),
-            answer(BLOCK),
+            answer(None, tool_calls=[call(prompt="site", continue_text=True)]),
             answer("Done"),
         ]
         r = await self.post("", "auto", messages=turns, stream=True)
@@ -622,3 +625,102 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
             "generate_image",
         )
         self.paint.assert_awaited_once()
+
+    async def test_bad_batch(self):
+        self.images["max_images"] = 2
+        for calls in [
+            [call(prompt="one"), call(prompt="two")],
+            [call(prompt="one", shell="ls")],
+            [call(prompt="one", count=3)],
+            [call(prompt="one")],
+        ]:
+            if (
+                len(calls) == 1
+                and len(json.loads(calls[0]["function"]["arguments"])) == 1
+            ):
+                calls[0]["function"]["arguments"] = "{"
+            self.infer.return_value = answer(None, tool_calls=calls)
+            self.assertIn("failed", (await self.post("draw")).text)
+        self.paint.assert_not_awaited()
+
+    async def test_external_and_internal(self):
+        other = dict(
+            id="x", type="function", function=dict(name="weather", arguments="{}")
+        )
+        self.infer.return_value = answer(None, tool_calls=[other, call(prompt="sky")])
+        r = await self.post(
+            "forecast", tools=[dict(type="function", function=dict(name="weather"))]
+        )
+        self.assertEqual(r.json()["choices"][0]["message"]["tool_calls"], [other])
+        self.assertIn(URL, r.text)
+        self.paint.assert_awaited_once()
+
+    async def test_fragmented_turn(self):
+        from llm.client import collect_turn
+
+        async def chunks(done):
+            for name, args in [("generate_", '{"prompt":'), ("image", '"panel"}')]:
+                delta = dict(
+                    tool_calls=[
+                        dict(index=0, id="a", function=dict(name=name, arguments=args))
+                    ]
+                )
+                yield b"data: " + json.dumps(dict(choices=[dict(delta=delta)])).encode()
+            if done:
+                yield b'data: {"choices":[{"finish_reason":"tool_calls"}]}'
+                yield b"data: [DONE]"
+
+        with self.assertRaises(ValueError):
+            await collect_turn(chunks(False))
+        self.infer.return_value = await collect_turn(chunks(True))
+        r = await self.post(
+            "Generate a photorealistic product concept image of an industrial controller",
+            stream=True,
+        )
+        self.assertIn(URL, r.text)
+        self.paint.assert_awaited_once()
+        self.assertEqual(self.paint.await_args.args[0], "panel")
+
+    async def test_reasoning_and_plain_json(self):
+        self.infer.return_value = answer('{"prompt":"sky"}', reasoning_content=BLOCK)
+        for mode in ("native", "structured"):
+            self.images["invocation_mode"] = mode
+            await self.post("Explain how FreeRTOS task scheduling works on an ESP32.")
+        self.paint.assert_not_awaited()
+
+    async def test_constraints_and_unavailable(self):
+        for choice in (
+            "none",
+            "required",
+            dict(type="function", function=dict(name="external")),
+        ):
+            await self.post("draw", tool_choice=choice)
+            self.assertNotIn("tools", self.body)
+            self.assertEqual(self.body["tool_choice"], choice)
+        with patch("tools.internal.available", return_value=False):
+            await self.post("draw")
+            self.assertNotIn("tools", self.body)
+            self.assertEqual(len(self.body["messages"]), 1)
+
+    async def test_batch_and_unsupported(self):
+        self.images.update(max_images=2)
+        self.infer.return_value = answer(
+            None,
+            tool_calls=[call(prompt="front"), {**call(prompt="back"), "id": "second"}],
+        )
+        await self.post("draw both")
+        self.assertEqual(self.paint.await_count, 2)
+        self.config["models"]["big"]["supports_tools"] = False
+        self.images.update(invocation_mode="native")
+        await self.post("test")
+        self.assertNotIn("tools", self.body)
+        self.assertEqual(len(self.body["messages"]), 1)
+
+    def test_invalid_backend_and_output(self):
+        from tools.internal import available
+        from tools.image_tools import validate_png
+        from pathlib import Path
+
+        self.assertFalse(available({"enabled": True, "model": "missing"}))
+        with self.assertRaises(RuntimeError):
+            validate_png(Path(__file__), "1024x1024")

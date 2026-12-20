@@ -311,6 +311,7 @@ class DashboardTests(unittest.IsolatedAsyncioTestCase):
         config = {
             "enabled": True,
             "model": "flux",
+            "aliases": ["preview"],
             "steps": 4,
             "sampling_method": "euler",
             "signed_url_secret": "never-include-this",
@@ -332,12 +333,14 @@ class DashboardTests(unittest.IsolatedAsyncioTestCase):
                 self.client.put(
                     url,
                     headers=self.headers,
-                    json={"steps": 10, "allowed_sizes": ["512x512"], "cpu_only": True, "system_prompt": "Only invoke for original assets"},
+                    json={"model":"preview", "steps": 10, "allowed_sizes": ["512x512"], "cpu_only": True, "system_prompt": "Only invoke for original assets"},
                 )
             )
             await asyncio.sleep(0.02)
             self.assertFalse(task.done())
         self.assertEqual((await task).status_code, 200)
+        self.assertEqual(config["model"],"preview")
+        self.assertEqual(config["aliases"],["flux"])
         self.assertEqual(config["steps"], 10)
         from managers.router_manager import settings
         for manager in (self.manager, ModelManager(self.config)):
@@ -350,6 +353,7 @@ class DashboardTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ModelManager(self.config).config["image_generation"]["steps"], 10)
         await self.client.delete(url, headers=self.headers)
         self.assertEqual(config["steps"], 4)
+        self.assertEqual(config["model"],"flux")
         self.assertEqual(config["signed_url_secret"], "never-include-this")
         self.assertNotIn("system_prompt",config)
 

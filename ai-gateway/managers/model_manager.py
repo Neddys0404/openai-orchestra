@@ -96,30 +96,6 @@ class ModelManager:
             if not isinstance(route, dict) or not route.get("model"):
                 raise RuntimeError(f"Route '{route_name}' must declare a model.")
             self.registry.get(route["model"])
-        refiner = self.config.get("prompt_refiner", {})
-        if not isinstance(refiner, dict):
-            raise RuntimeError("prompt_refiner must be a mapping.")
-        if refiner.get("enabled", False):
-            refiner_model = refiner.get("model")
-            if not isinstance(refiner_model, str) or not refiner_model:
-                raise RuntimeError(
-                    "prompt_refiner.model must be configured when refinement is enabled."
-                )
-            if isinstance(routes.get(refiner_model), dict):
-                refiner_model = routes[refiner_model].get("model")
-            self.registry.get(refiner_model)
-            prompt_file = refiner.get("system_prompt_file")
-            if not isinstance(prompt_file, str) or not prompt_file:
-                raise RuntimeError(
-                    "prompt_refiner.system_prompt_file must be configured when refinement is enabled."
-                )
-            prompt_path = Path(prompt_file).expanduser()
-            if not prompt_path.is_absolute():
-                prompt_path = Path(__file__).parents[1] / prompt_path
-            if not prompt_path.is_file():
-                raise RuntimeError(
-                    f"Configured prompt refiner system prompt does not exist: {prompt_path}"
-                )
 
     async def acquire_request(self) -> None:
         """Acquire the global request lock and record a new request.
@@ -312,7 +288,7 @@ class ModelManager:
         Image requests must have acquired ``_request_lock`` before calling this
         method.  That lock is held for the lifetime of a normal or streaming
         request, so reaching this point means no other session is using a
-        managed model. GPU jobs release persistent models too. CPU-only
+        managed model. GPU jobs release persistent GPU models too. CPU-only
         jobs do not require a VRAM transition.
 
         Only processes launched by this gateway are stopped.  A model server
@@ -326,6 +302,8 @@ class ModelManager:
         if self.config.get("image_generation", {}).get("cpu_only"):
             return
         for model_name in list(self._processes):
+            if self.config.get("models", {}).get(model_name, {}).get("cpu_only"):
+                continue
             await self.unload_model(model_name)
 
     async def unload_model(self, model_name: str) -> bool:

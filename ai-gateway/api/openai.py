@@ -196,7 +196,7 @@ async def _connected(request, work):
 
 
 async def _result(chat, session_id, original):
-    if chat.direct:
+    if chat.dedicated:
         reply = make_chat_completion_response(await chat.standalone(), chat.name)
     elif chat.mode:
         reply = await chat.execute()
@@ -292,11 +292,11 @@ async def chat_completions(request: Request):
         await _connected(request, chat.prepare())
         model_name = chat.name
         route = (
-            "image_gen" if chat.direct else "auto_compact" if chat.alias else "explicit"
+            "image_gen" if chat.dedicated else "auto_compact" if chat.alias else "explicit"
         )
         logger.info("Selected %s via %s", model_name, route)
         if body.stream:
-            if chat.direct or chat.mode:
+            if chat.dedicated or chat.mode:
                 iterator = _buffered_stream(chat, session_id, original)
             else:
                 model = model_manager.registry.get(model_name)

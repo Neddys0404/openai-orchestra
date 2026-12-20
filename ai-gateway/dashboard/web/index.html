@@ -248,19 +248,15 @@
             <form id="images">
               <h3>General</h3>
               <div class="fields">
-                <label class="check">Universal image generation<input type="checkbox" name="universal" /></label>
-                <label>Image generation model<select id="imageModel"></select></label>
+                <label class="check">Internal image generation<input type="checkbox" name="universal" /></label>
+                <label>Engine<select name="engine"><option value="sd-cli">stable-diffusion.cpp (sd-cli)</option></select></label>
+                <label>Image generation model<select name="model" id="imageModel"></select></label>
                 <label>Maximum images per request<input type="number" name="max_images" min="1" max="8" required /></label>
                 <label class="check">Debug logging<input name="debug_logging" type="checkbox" /></label>
               </div>
-              <h3>Intent Detection</h3>
+              <h3>Internal tools</h3>
+              <p id="toolCompatibility"></p>
               <div class="fields">
-                <label class="check">Intent detection<input type="checkbox" name="intent_detection" /></label>
-                <label>Intent detection model<select name="detection_model_id"></select></label>
-              </div>
-              <h3>Model-Initiated Generation</h3>
-              <div class="fields">
-                <label class="check">Model-initiated generation<input type="checkbox" name="model_initiated" /></label>
                 <label>Invocation mode<select name="invocation_mode"><option value="automatic">Automatic</option><option value="native">Native tools</option><option value="structured">Structured fallback</option></select></label>
                 <label for="invocationPrompt">Image generation invocation system prompt</label>
                 <p id="invocationHelp">Instructions automatically injected into conversational LLMs to enable model-initiated image generation. These instructions are not passed to the image generation model.</p>

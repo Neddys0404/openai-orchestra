@@ -35,11 +35,8 @@ class AutoCompact(Options):
     system_prompt: str = Field(prompt("compact"), min_length=1)
 
 
-class ImageRouting(Options):
+class ImageToolSettings(Options):
     universal: bool = True
-    intent_detection: bool = True
-    detection_model_id: str | None = None
-    model_initiated: bool = True
     invocation_mode: Literal["automatic", "native", "structured"] = "automatic"
     system_prompt: str = Field(prompt("image"), min_length=1)
     max_images: int = Field(1, ge=1, le=8)
@@ -54,6 +51,16 @@ def text_models(manager):
     ]
 
 
+def image_options(section):
+    # Keep previous opt-outs effective until an explicit dashboard save.
+    values = dict(section)
+    if values.pop("model_initiated", None) is False:
+        values["universal"] = False
+    values.pop("intent_detection", None)
+    values.pop("detection_model_id", None)
+    return values
+
+
 def settings(manager):
     config = manager.config
     names = text_models(manager)
@@ -66,13 +73,13 @@ def settings(manager):
         "compaction_model_id": legacy or default,
         **config.get("auto_compact", {}),
     }
-    image = config.get("image_generation", {})
+    image = image_options(config.get("image_generation", {}))
     if auto.get("fallback_to_original", True) and not isinstance(
         auto.get("compaction_model_id"), str
     ):
         auto["compaction_model_id"] = ""
-    return AutoCompact(**auto), ImageRouting(
-        **{k: image[k] for k in ImageRouting.model_fields if k in image}
+    return AutoCompact(**auto), ImageToolSettings(
+        **{k: image[k] for k in ImageToolSettings.model_fields if k in image}
     )
 
 

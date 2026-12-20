@@ -1,16 +1,3 @@
-If native function calling is unavailable, invoke image generation by emitting the following structured block:
-
-<generate_image>
-{
-  "prompt": "Detailed image generation prompt",
-  "width": 1024,
-  "height": 1024,
-  "count": 1
-}
-</generate_image>
-
-This block is intercepted by the orchestration system and executed using the configured image generation backend.
-
-Emit only the invocation block in this turn. Wait for the result before writing other content.
-Do not wrap the invocation block in a Markdown code fence.
-Do not simulate or fabricate the image generation result.
+For image calls only, emit exactly one standalone block with JSON, no Markdown or prose:
+<generate_image>{"prompt":"detailed visual description"}</generate_image>
+Optional fields: negative_prompt (string), width and height (paired integers), count (integer), seed (integer), continue_text (boolean).

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import struct
+import zlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,6 +17,40 @@ class ImageJob:
     output_file: Path
     log_file: Path
     timeout_seconds: float
+
+
+def validate_png(path, size):
+    """Check chunk framing, dimensions and CRCs before publishing a signed link."""
+    invalid = RuntimeError("Invalid generated PNG.")
+    with path.open("rb") as file:
+        if file.read(8) != bytes.fromhex("89504e470d0a1a0a"):
+            raise invalid
+        first, pixels = True, False
+        while True:
+            header = file.read(8)
+            if len(header) != 8:
+                raise invalid
+            length, kind = struct.unpack(">I4s", header)
+            if length > 128 * 1024 * 1024:
+                raise invalid
+            data = file.read(length)
+            if len(data) != length or file.read(4) != struct.pack(">I", zlib.crc32(data, zlib.crc32(kind))):
+                raise invalid
+            if first:
+                if kind != b"IHDR" or length != 13:
+                    raise invalid
+                # sd-cli may pad latent dimensions to the next 16 pixels.
+                actual = struct.unpack(">II", data[:8])
+                requested = map(int, size.split("x"))
+                if any(got not in (n, (n + 15) // 16 * 16) for got, n in zip(actual, requested)):
+                    raise invalid
+                first = False
+            if kind == b"IDAT" and length:
+                pixels = True
+            if kind == b"IEND":
+                if not pixels or length or file.read(1):
+                    raise invalid
+                return
 
 
 class ImageGenerator:
@@ -43,6 +79,8 @@ class ImageGenerator:
     def validate_configuration(self) -> None:
         if not self.config.get("enabled", False):
             return
+        if self.config.get("engine","sd-cli")!="sd-cli":
+            raise ValueError("Unsupported image engine.")
         sd_cli = self._required_path("sd_cli")
         if not os.access(sd_cli, os.X_OK):
             raise RuntimeError(f"Configured sd_cli is not executable: {sd_cli}")
@@ -50,9 +88,14 @@ class ImageGenerator:
             self._required_path(name)
         self.output_directory()
         allowed_sizes = self.config.get("allowed_sizes", ["1024x1024"])
-        if not isinstance(allowed_sizes, list) or not all(isinstance(value, str) for value in allowed_sizes):
+        if not isinstance(allowed_sizes, list) or not allowed_sizes or not all(isinstance(value, str) for value in allowed_sizes):
             raise ValueError("image_generation.allowed_sizes must be a list of strings.")
-        float(self.config.get("timeout_seconds", 900))
+        if float(self.config.get("timeout_seconds", 900))<=0:
+            raise ValueError("Invalid image timeout.")
+        for size in allowed_sizes:
+            parts=size.split("x")
+            if len(parts)!=2 or any(not 64<=int(n)<=4096 or int(n)%8 for n in parts):
+                raise ValueError("Invalid image dimensions.")
 
     def prepare(self, prompt: str, size: str, negative_prompt: str = "", seed: int | None = None) -> ImageJob:
         if not self.config.get("enabled", False):

@@ -514,24 +514,21 @@ function syncImageControls() {
   const fields = $("images").elements;
   const off = !fields.universal.checked;
   fields.max_images.disabled = off;
-  fields.intent_detection.disabled = off;
-  fields.detection_model_id.disabled = off || !fields.intent_detection.checked;
-  fields.model_initiated.disabled = off;
-  fields.invocation_mode.disabled = fields.system_prompt.disabled = off || !fields.model_initiated.checked;
+  fields.invocation_mode.disabled = fields.system_prompt.disabled = off;
   // The direct Images API still uses the runtime and sampling settings.
 }
 $("images").addEventListener("change", syncImageControls);
 function fillImageSettings() {
   const image = data.image;
   $("images").hidden = !image;
-  settingStatus("imageStatus", image?.params.universal);
+  settingStatus("imageStatus", image?.available && image.params.universal);
   $("imageName").textContent = image?.model || "No image runtime configured";
   $("imageInfo").textContent = image
-    ? "Applies to the next image job, including requests routed from chat."
+    ? (image.available ? "Image backend configured and available." : "Backend unavailable. Check the executable and model files.")
     : "Enable image_generation in config.yaml to edit this runtime.";
   if (!image) return;
-  $("imageModel").replaceChildren(new Option(image.model, image.model));
-  $("images").elements.detection_model_id.replaceChildren(new Option("Local rules", ""), ...data.text_models.map((name) => new Option(name, name)));
+  $("imageModel").replaceChildren(...(image.models || [image.model]).map(name => new Option(name,name)));
+  $("toolCompatibility").textContent = Object.entries(image.compatibility || {}).map(([name, mode]) => name + " · " + mode).join(" | ");
   $("resetImage").disabled = !image.custom;
   $("images").elements.sampling_method.replaceChildren(...image.samplers.map((v) => new Option(v, v)));
   for (const field of $("images").elements) {

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI, Request, HTTPException
@@ -26,7 +27,10 @@ async def lifespan(_: FastAPI):
     # Validate configuration before the app starts handling requests.
     restore_key(model_manager, state_directory())
     model_manager.validate_configuration()
-    image_generator.validate_configuration()
+    try:
+        image_generator.validate_configuration()
+    except (ValueError, RuntimeError, OSError, TypeError):
+        logging.getLogger(__name__).warning("Image backend unavailable. Check image_generation settings.")
     task_idle = asyncio.create_task(_idle_monitor())
     task_cleanup = asyncio.create_task(_cleanup_task())
     try:

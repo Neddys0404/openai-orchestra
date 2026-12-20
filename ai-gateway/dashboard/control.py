@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from managers.router_manager import AutoCompact, settings, text_models
+from managers.router_manager import AutoCompact, settings, text_models, image_options
 from models.registry import ModelDefinition, ModelRegistry
 
 from .config import document, save
@@ -138,7 +138,7 @@ class Control:
                 self.auto_path.read_text()
             ).model_dump()
         if self.images.path.exists() and self.images.config.get("enabled"):
-            params = ImageParameters.model_validate_json(self.images.path.read_text())
+            params = ImageParameters.model_validate(image_options(json.loads(self.images.path.read_text())))
             self.images.stage(data, params.model_dump(exclude_unset=True))
         files = catalog(self.root)
         if self.path.exists():
@@ -199,8 +199,6 @@ class Control:
         for section, fields in {
             "auto_compact": ("compaction_model_id", "execution_model_id"),
             "gateway": ("classifier_model",),
-            "prompt_refiner": ("model",),
-            "image_generation": ("detection_model_id",),
         }.items():
             for field in fields:
                 if data.get(section, {}).get(field) == name:
@@ -208,9 +206,6 @@ class Control:
         for route in data.get("routes", {}).values():
             if route.get("model") == name:
                 yield route, "model"
-        baseline = data.get("dashboard_state", {}).get("image_original", {})
-        if baseline.get("detection_model_id") == name:
-            yield baseline, "detection_model_id"
 
     async def rename(self, name, new):
         m = self.manager
@@ -449,9 +444,7 @@ class Control:
                     alias = next(
                         (key for key, value in routes.items() if value is section), None
                     )
-                    owner = (
-                        f"routes.{alias}" if alias else "dashboard_state.image_original"
-                    )
+                    owner = f"routes.{alias}"
                 blockers.append(f"{owner}.{field}")
             if blockers:
                 raise ValueError(
