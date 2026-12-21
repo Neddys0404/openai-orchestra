@@ -216,7 +216,7 @@ async def get_image(image_name: str, request: Request):
     output_file = image_generator.output_directory() / image_name
     if not output_file.is_file():
         raise HTTPException(status_code=404, detail="Image not found.")
-    return FileResponse(output_file, media_type="image/png", filename=image_name)
+    return FileResponse(output_file, media_type="image/png", filename=image_name, content_disposition_type="inline")
 
 
 # ---------------------------------------------------------------------

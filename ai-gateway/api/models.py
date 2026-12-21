@@ -81,6 +81,9 @@ class ChatCompletionRequest(BaseModel):
     presence_penalty: float | None = None
     frequency_penalty: float | None = None
 
+    # Gateway-only chat output preference.
+    image_response_format: Literal["inline", "markdown", "url"] = "inline"
+
     # Optional image size
     size: str | None = None
 

@@ -172,6 +172,7 @@ gateway:
   api_key_env: AI_GATEWAY_API_KEY
   require_api_key: true
   request_timeout: 600
+  max_chat_body_mib: 64
   idle_timeout_seconds: 600
   max_concurrent_requests: 10
 
@@ -371,6 +372,8 @@ PY
 | `GET /health/metrics` | Request count and uptime in JSON. |
 | `GET /health/readiness` | Validates the image runtime without loading chat models. |
 
+The chat endpoint accepts up to 64 MiB per request by default. Change `gateway.max_chat_body_mib` to a positive integer in `config.yaml` and restart the gateway to adjust it. This counts the entire JSON body, including history and base64 images, before Auto Compact. Other endpoints retain a 10 MiB limit. If a long chat hits HTTP 413, reduce repeated attachments or raise the limit with available memory and upstream limits in mind. Model context and output token limits are separate.
+
 Send a stable, unique `X-Session-ID` header on chat requests to reuse conversation context. Use a different ID per conversation. The gateway stores sessions under `gateway.session_directory` (default `ai-gateway/sessions`) and keeps `gateway.max_recent_messages` recent messages (default 20). Protect these files like chat history.
 
 ### Image generation
@@ -383,7 +386,21 @@ curl -fsS http://127.0.0.1:8000/v1/images/generations \
   -d '{"prompt":"A reading nook in morning light","size":"1024x1024","seed":42,"n":1,"response_format":"url"}'
 ```
 
-The direct endpoint runs one job. Chat clients can also send the configured image model ID or its alias to `/v1/chat/completions` with a descriptive final user message to generate an image directly. This explicit route skips conversational inference and requires the image backend to be enabled. The default output is `b64_json`. Signed URLs work without a bearer token until expiration (300 seconds by default). Treat them as private. Set `image_generation.base_url` to the public origin behind a proxy. Signing uses `signed_url_secret` or the gateway API key. Choose the advertised image ID or an alias such as `gpt-image-1` in your client's image settings.
+The Images API runs one job and defaults to `b64_json`. Chat clients can also send the configured image model ID or its alias to `/v1/chat/completions` with a descriptive final user message to generate an image directly. This explicit route skips conversational inference and requires the image backend to be enabled. Signed URLs work without a bearer token until expiration (300 seconds by default). Treat them as private. Set `image_generation.base_url` to the public origin behind a proxy. Signing uses `signed_url_secret` or the gateway API key. Choose the advertised image ID or an alias such as `gpt-image-1` in your client's image settings.
+
+#### Displaying images in chat
+
+Set the optional `image_response_format` field on Chat Completions requests. It applies to all chat routes, including explicit image IDs.
+
+| Value | What the client receives |
+| --- | --- |
+| `inline` (default) | A Markdown preview in assistant text plus the PNG in `choices[0].message.images[].image_url.url` as a `data:image/png;base64,...` URI. |
+| `markdown` | Only the Markdown preview using a short-lived signed URL. Use this for clients with small event size limits. |
+| `url` | A plain signed URL alongside any assistant text. |
+
+For streaming, collect each `choices[0].delta.images` array before `[DONE]`. Each image occupies one SSE event and can be several megabytes. The `images` field is a gateway extension. Clients that ignore it can render the Markdown preview while the signed link is valid. Save the attached bytes for persistent access. The gateway keeps these bytes out of model prompts and session history.
+
+When a chat client offers `view_image`, the gateway asks the model to show each newly generated image once and continue working. If the viewer requires a local path, the model needs a client tool that can save the PNG first. The client executes these calls and sends back the results. In this case `inline` includes the PNG and a signed link in place of a remote Markdown embed, which some desktop clients block. A client can explicitly request `markdown` to retain the embed.
 
 ### Internal image tool for chat
 
@@ -404,8 +421,17 @@ curl -N "$base/v1/chat/completions" -H "$auth" -H 'Content-Type: application/jso
 1. Resolve the chat model. For `auto`, finish eligible compaction before registering tools. The compactor receives only its instructions and the text to compress.
 2. The [request dispatcher](ai-gateway/tools/internal.py) checks backend files, honors client tool constraints and appends the internal function to the copied tool list. Client and MCP functions retain their names and remain client-owned. The [capability instructions](ai-gateway/prompts/image.txt) supplement existing system and developer messages.
 3. The selected model can answer normally, call a client function or request images. Normal text takes one execution turn. Only granted calls execute. The dispatcher checks IDs, JSON, sizes and the combined `max_images` limit (1–8) before running a batch. The model supplies a detailed `prompt` and optionally `negative_prompt`, paired `width` and `height`, `count` and `seed`. Omitted dimensions use the request size or first allowed size.
-4. The existing request lock covers inference and sd-cli. GPU jobs release gateway-owned GPU models before launch. The gateway checks PNG structure, dimensions and checksums, then returns signed links in assistant text. Some engines pad to a multiple of 16 pixels. Clients can open the URLs even if they lack inline rendering. Use the Images API for base64.
-5. For mixed tasks the model sets `continue_text: true` to request one final inference turn with signed results and no internal tools. Image-only calls finish immediately. When external calls accompany images the client receives those calls alongside the links and controls the next turn.
+4. The existing request lock covers inference and sd-cli. GPU jobs release gateway-owned GPU models before launch. The gateway checks PNG structure, dimensions and checksums before delivery. Some engines pad to a multiple of 16 pixels.
+5. For mixed tasks the model sets `continue_text: true` to resume with the signed image result and the original client tools. An explicit `false` finishes an image-only request immediately unless the client offers `view_image`, in which case the preview still needs a turn. If a template omits the flag, the gateway resumes when client tools are available. If the backend rejects the tool history with HTTP 400, 422 or 500, the gateway retries inference once using the existing result.
+6. When the response includes client tool calls, execute them on the client and return each result with its original `tool_call_id`. The next chat request can use internal tools again. For a website, save the PNG in the project's assets directory and reference that file so the page keeps working after signed links expire.
+
+#### Recovering from rejected image calls
+
+**Maximum images per request** applies to the entire batch. For example, two calls requesting one image each exceed a limit of one. Orchestra rejects the batch before starting an image job. Dashboard logs distinguish validation failures such as `reason=image_limit`, `duplicate_id` and `unsupported_size` from backend execution errors.
+
+If the client provides tools and none are pending, the model gets one chance to correct a rejected batch or choose another action. For example, it can call the client's `view_image` function to inspect existing project files. Already pending client calls pass through. Failures after execution begins never trigger this correction. To intentionally create multiple images in one request, adjust **Settings → Image generation → Maximum images per request**.
+
+If a buffered tool call or a follow-up to a tool result hits the model's output limit (`finish=length`), Orchestra discards the interrupted turn and requests one smaller step. It keeps the client token limit and any completed image results. After a tool result, the retry includes a temporary user-role message labeled `[Gateway delivery notice]` because some model templates require system messages to appear first. The notice stays out of session history. The gateway never executes partial calls. If the retry also hits the limit, split the work further or raise the client's output budget. Check **Logs** for `completion_tokens`, `tool_calls` and `Tool turn retry` to diagnose interrupted workflows.
 
 To add another tool, implement availability, instructions, a strict argument model, schema, batch validation, execution, error and result formatting alongside `GenerateImage`. Register the unique name in `REGISTRY` and test collisions, cancellation and resource limits. Never dispatch a name to a shell or to the experimental local tool endpoints.
 
@@ -510,6 +536,9 @@ Before upgrading, record `git rev-parse HEAD` and back up the private YAML outsi
 | Startup reports a missing image file | Fix the template paths or disable image generation before starting the gateway. |
 | 401 or upstream authentication failure | Compare the client's bearer key with the gateway key. Check the model's separate `api_key_env` in the running service. |
 | 400 for an unknown model | Check `GET /v1/models`. Use the public registry ID for legacy completions. |
+| 413 as a chat grows | Remove repeated attachments or increase `gateway.max_chat_body_mib` and restart the gateway. Check your reverse proxy's request limit too. Auto Compact runs after the size check. |
+| Chat stops midway through a tool call | Look for `finish=length` and `Tool turn retry` in **Logs**. If the retry also runs out of tokens, ask for smaller edits or increase the client's output limit. |
+| Desktop chat shows “Image blocked” | Use the default `inline` format and enable the client's `view_image` tool. For viewers that require local paths, also enable a tool that can save the PNG. |
 | 503 or slow cold starts | Check `GET /health`, startup timeout, executable permissions and server logs. Check both Auto Compact model IDs. |
 | Basalt responds but stays unavailable | Compare the configured alias with the loaded model and check the loading and sleep states. Verify the pack and run `basalt doctor`. |
 | Memory remains allocated | Check managed PIDs, persistent models, active streams and separately started servers. Stop external servers through their own service manager. |

@@ -63,7 +63,11 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         )
         registry = ModelRegistry(models)
         self.infer = AsyncMock(return_value=answer("ok"))
-        self.paint = AsyncMock(return_value=SimpleNamespace(url=URL))
+        from pathlib import Path
+
+        self.png = Path(self.images["output_directory"]) / "sample.png"
+        self.png.write_bytes(b"test-image")
+        self.paint = AsyncMock(return_value=SimpleNamespace(url=URL, path=self.png))
         self.endpoint = AsyncMock(return_value="http://local")
         for obj, key, value in [
             (auth, "authorize", lambda _: None),
@@ -724,3 +728,452 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(available({"enabled": True, "model": "missing"}))
         with self.assertRaises(RuntimeError):
             validate_png(Path(__file__), "1024x1024")
+
+    async def test_image_then_external_then_final(self):
+        import base64
+
+        external = {"type": "function", "function": {"name": "save_asset"}}
+        save = {
+            "id": "save1",
+            "type": "function",
+            "function": {"name": "save_asset", "arguments": json.dumps({"url": URL})},
+        }
+        turns = [
+            dict(role="system", content="Make a site"),
+            dict(role="user", content="Build it"),
+            dict(role="assistant", tool_calls=[{**save, "id": "previous"}]),
+            dict(role="tool", tool_call_id="previous", content="ready"),
+        ]
+        self.infer.side_effect = [
+            answer(None, tool_calls=[call(prompt="product", continue_text=True)]),
+            answer("Saving", tool_calls=[save]),
+            answer("Done"),
+        ]
+        r = await self.post("", model="auto", messages=turns, tools=[external])
+        choice = r.json()["choices"][0]
+        self.assertEqual(choice["finish_reason"], "tool_calls")
+        msg = choice["message"]
+        self.assertEqual(msg["tool_calls"], [save])
+        self.assertIn(f"![Generated image 1]({URL})", msg["content"])
+        data = msg["images"][0]["image_url"]["url"]
+        self.assertTrue(data.startswith("data:image/png;base64,"))
+        self.assertEqual(base64.b64decode(data.split(",")[1]), self.png.read_bytes())
+        self.assertEqual(self.body["tools"], [external])
+        history = self.body["messages"]
+        self.assertEqual(history[:-2], turns)
+        self.assertEqual(history[-1]["role"], "tool")
+        self.assertEqual(
+            history[-1]["tool_call_id"], history[-2]["tool_calls"][0]["id"]
+        )
+        self.assertIn(URL, history[-1]["content"])
+        self.assertNotIn("base64", str(self.body))
+        turns.extend([msg, dict(role="tool", tool_call_id="save1", content="saved")])
+        r = await self.post("", model="auto", messages=turns, tools=[external])
+        self.assertIn("Done", r.text)
+        self.assertNotIn("base64", str(self.body))
+        self.assertEqual(self.body["tools"][-1]["function"]["name"], "generate_image")
+        self.paint.assert_awaited_once()
+
+    async def test_continuation_retry_does_not_repaint(self):
+        req = httpx.Request("POST", "http://test")
+        failure = httpx.HTTPStatusError(
+            "template", request=req, response=httpx.Response(500, request=req)
+        )
+        self.infer.side_effect = [
+            answer(None, tool_calls=[call(prompt="product", continue_text=True)]),
+            failure,
+            answer("Finished"),
+        ]
+        r = await self.post("Make a page", stream=True, tool_choice="auto")
+        self.assertIn("Finished", r.text)
+        self.assertEqual(r.text.count("data:image/png;base64,"), 1)
+        self.assertEqual(r.text.count("[DONE]"), 1)
+        self.assertNotIn("tool_choice", self.body)
+        self.assertNotIn("tools", self.body)
+        self.assertEqual([m["role"] for m in self.body["messages"]], ["system", "user"])
+        self.assertIn(URL, self.body["messages"][0]["content"])
+        self.paint.assert_awaited_once()
+
+    async def test_structured_continuation_preserves_initial_system(self):
+        self.images.update(invocation_mode="structured")
+        self.infer.side_effect = [
+            answer(
+                '<generate_image>{"prompt":"scene","continue_text":true}</generate_image>'
+            ),
+            answer("Caption"),
+        ]
+        r = await self.post(
+            "",
+            messages=[
+                dict(role="system", content="Short answers"),
+                dict(role="user", content="Picture and caption"),
+            ],
+        )
+        self.assertIn("Caption", r.text)
+        history = self.body["messages"]
+        self.assertEqual([m["role"] for m in history], ["system", "user"])
+        self.assertTrue(history[0]["content"].startswith("Short answers"))
+        self.assertIn(URL, history[0]["content"])
+        self.paint.assert_awaited_once()
+
+    async def test_chat_image_formats(self):
+        for mode in ("inline", "markdown", "url"):
+            r = await self.post("sky", "paint", image_response_format=mode)
+            msg = r.json()["choices"][0]["message"]
+            self.assertEqual("images" in msg, mode == "inline")
+            self.assertEqual("![" in msg["content"], mode != "url")
+        r = await self.post("normal text", image_response_format="markdown")
+        self.assertNotIn("image_response_format", self.body)
+        self.assertNotIn("images", r.json()["choices"][0]["message"])
+
+    async def test_missing_continuation_flag_with_client_tools(self):
+        tool = {"type": "function", "function": {"name": "save_asset"}}
+        save = {
+            "id": "save1",
+            "type": "function",
+            "function": {"name": "save_asset", "arguments": "{}"},
+        }
+        self.infer.side_effect = [
+            answer(None, tool_calls=[call(prompt="controller")]),
+            answer(None, tool_calls=[save]),
+        ]
+        r = await self.post("Design a site", tools=[tool], stream=True)
+        schema = self.infer.await_args_list[0].args[1]["tools"][-1]["function"][
+            "parameters"
+        ]
+        self.assertIn("continue_text", schema["required"])
+        self.assertIn("save_asset", r.text)
+        self.assertIn('"finish_reason":"tool_calls"', r.text)
+        self.assertEqual(r.text.count("[DONE]"), 1)
+        self.paint.assert_awaited_once()
+
+    async def test_explicit_image_only_with_client_tools(self):
+        tool = {"type": "function", "function": {"name": "save_asset"}}
+        self.infer.return_value = answer(
+            None, tool_calls=[call(prompt="sky", continue_text=False)]
+        )
+        r = await self.post("Draw the sky", tools=[tool])
+        self.assertIn("data:image/png;base64,", r.text)
+        self.infer.assert_awaited_once()
+        self.paint.assert_awaited_once()
+
+    async def test_rejected_pair_recovers_with_client_inspection(self):
+        view = dict(type="function", function=dict(name="view_image"))
+        views = [
+            dict(
+                id=f"view{i}",
+                type="function",
+                function=dict(
+                    name="view_image", arguments=json.dumps({"path": f"photo{i}.png"})
+                ),
+            )
+            for i in range(2)
+        ]
+        turns = [
+            dict(role="system", content="Build the site."),
+            dict(role="user", content="Inspect both local images."),
+            dict(
+                role="assistant",
+                content="![Generated image 1](https://gateway.test/photo1.png)",
+            ),
+            dict(
+                role="tool",
+                tool_call_id="download",
+                content="Saved photo0.png and photo1.png",
+            ),
+        ]
+        self.infer.side_effect = [
+            answer(
+                None,
+                tool_calls=[
+                    call(prompt="sensitive photo"),
+                    {**call(prompt="other"), "id": "second"},
+                ],
+            ),
+            answer("Inspecting both.", tool_calls=views),
+            answer("The site is ready."),
+        ]
+        with self.assertLogs("api.openai", level="INFO") as events:
+            r = await self.post("", messages=turns, tools=[view], stream=True)
+        self.assertIn("reason=image_limit", str(events.output))
+        self.assertNotIn("sensitive photo", str(events.output))
+        self.assertNotIn("failed", r.text)
+        self.assertEqual(r.text.count("[DONE]"), 1)
+        self.assertEqual(r.text.count("view_image"), 2)
+        self.assertIn('"finish_reason":"tool_calls"', r.text)
+        self.assertEqual(self.infer.await_count, 2)
+        self.assertEqual(self.body["messages"][1:], turns[1:])
+        self.assertIn("per-request limit is 1", self.body["messages"][0]["content"])
+        self.assertEqual(len(self.body["tools"]), 2)
+        turns.append(dict(role="assistant", tool_calls=views))
+        turns.extend(
+            dict(role="tool", tool_call_id=v["id"], content="Image inspected")
+            for v in views
+        )
+        r = await self.post("", messages=turns, tools=[view])
+        self.assertIn("site is ready", r.text)
+        self.paint.assert_not_awaited()
+
+    async def test_corrected_batch_only_executes_valid_turn(self):
+        self.infer.side_effect = [
+            answer(None, tool_calls=[call(prompt="two", count=2)]),
+            answer(None, tool_calls=[call(prompt="one", continue_text=False)]),
+        ]
+        r = await self.post(
+            "Create a hero",
+            tools=[dict(type="function", function=dict(name="edit_file"))],
+        )
+        self.assertIn(URL, r.text)
+        self.paint.assert_awaited_once()
+        self.assertEqual(self.paint.await_args.args[0], "one")
+
+    async def test_rejected_mixed_batch_preserves_pending_client_calls(self):
+        view = dict(
+            id="inspect",
+            type="function",
+            function=dict(name="view_image", arguments="{}"),
+        )
+        self.infer.return_value = answer(
+            None,
+            tool_calls=[
+                view,
+                call(prompt="first"),
+                {**call(prompt="second"), "id": "another"},
+            ],
+        )
+        r = await self.post(
+            "Inspect and create",
+            tools=[dict(type="function", function=dict(name="view_image"))],
+        )
+        choice = r.json()["choices"][0]
+        self.assertEqual(choice["finish_reason"], "tool_calls")
+        self.assertEqual(choice["message"]["tool_calls"], [view])
+        self.assertIn("per-request limit is 1", choice["message"]["content"])
+        self.infer.assert_awaited_once()
+        self.paint.assert_not_awaited()
+
+    async def test_bounded_rejection_and_private_validation(self):
+        self.infer.side_effect = [
+            answer(None, tool_calls=[call(prompt="first", width=1920, height=1088)]),
+            answer(None, tool_calls=[call(prompt="second", private_value="secret")]),
+        ]
+        with self.assertLogs("api.openai", level="INFO") as events:
+            r = await self.post(
+                "test", tools=[dict(type="function", function=dict(name="view_image"))]
+            )
+        self.assertIn("reason=unsupported_size", str(events.output))
+        self.assertIn("reason=invalid_arguments", str(events.output))
+        self.assertNotIn("private_value", str(events.output) + r.text)
+        self.assertNotIn("secret", str(events.output) + r.text)
+        self.assertIn("supported parameters", r.text)
+        self.infer.assert_awaited()
+        self.assertEqual(self.infer.await_count, 2)
+        self.paint.assert_not_awaited()
+
+    async def test_execution_failure_never_replans(self):
+        self.infer.return_value = answer(None, tool_calls=[call(prompt="one")])
+        self.paint.side_effect = HTTPException(502, "internal")
+        r = await self.post(
+            "draw", tools=[dict(type="function", function=dict(name="view_image"))]
+        )
+        self.assertIn("image backend", r.text)
+        self.infer.assert_awaited_once()
+        self.paint.assert_awaited_once()
+
+    async def test_viewer_after_generation_then_file_edit(self):
+        tools = [
+            dict(type="function", function=dict(name=name))
+            for name in ("save_asset", "view_image", "edit_file")
+        ]
+
+        def use(name, **kwargs):
+            return dict(
+                id=name,
+                type="function",
+                function=dict(name=name, arguments=json.dumps(kwargs)),
+            )
+
+        self.infer.side_effect = [
+            answer(None, tool_calls=[call(prompt="industrial", continue_text=False)]),
+            answer(None, tool_calls=[use("save_asset", url=URL)]),
+            answer(None, tool_calls=[use("view_image", path="assets/hero.png")]),
+            answer(None, tool_calls=[use("edit_file", path="style.css")]),
+        ]
+        turns = [
+            dict(role="user", content="Create the product photo and build the site.")
+        ]
+        for name, result in [
+            ("save_asset", "Saved assets/hero.png"),
+            ("view_image", "Displayed"),
+            ("edit_file", "Saved stylesheet"),
+        ]:
+            r = await self.post("", messages=turns, tools=tools)
+            choice = r.json()["choices"][0]
+            msg = choice["message"]
+            self.assertEqual(choice["finish_reason"], "tool_calls")
+            self.assertEqual(msg["tool_calls"][0]["function"]["name"], name)
+            if name == "save_asset":
+                first = self.infer.await_args_list[0].args[1]
+                self.assertIn(
+                    "view_image once per new image", first["messages"][0]["content"]
+                )
+                self.assertIn("confirmed path", self.body["messages"][-1]["content"])
+                self.assertIn(URL, msg["content"])
+                self.assertNotIn("![Generated image", msg["content"])
+                self.assertIn(
+                    "data:image/png;base64,", msg["images"][0]["image_url"]["url"]
+                )
+            turns.extend([msg, dict(role="tool", tool_call_id=name, content=result)])
+        self.paint.assert_awaited_once()
+
+    async def test_length_after_tool_retries_small_complete_edit(self):
+        from llm.client import collect_turn
+
+        async def chunks():
+            delta = dict(
+                tool_calls=[
+                    dict(
+                        index=0,
+                        id="unfinished",
+                        type="function",
+                        function=dict(
+                            name="edit_file", arguments='{"content":"DO_NOT_SEND'
+                        ),
+                    )
+                ]
+            )
+            yield b"data: " + json.dumps(dict(choices=[dict(delta=delta)])).encode()
+            yield b'data: {"choices":[{"finish_reason":"length","delta":{}}],"usage":{"completion_tokens":8192}}'
+            yield b"data: [DONE]"
+
+        edit = dict(
+            id="new",
+            type="function",
+            function=dict(name="edit_file", arguments='{"content":"body {}"}'),
+        )
+        self.infer.side_effect = [
+            await collect_turn(chunks()),
+            answer(None, tool_calls=[edit]),
+        ]
+        tools = [dict(type="function", function=dict(name="edit_file"))]
+        messages = [
+            dict(role="system", content="Client instructions"),
+            dict(role="user", content="Build the website"),
+            dict(role="tool", tool_call_id="assets", content="Assets ready"),
+        ]
+        with self.assertLogs("api.openai", level="INFO") as logs:
+            r = await self.post(
+                "", tools=tools, stream=True, messages=messages, max_tokens=8192
+            )
+        self.assertIn("finish=length completion_tokens=8192", str(logs.output))
+        self.assertNotIn("DO_NOT_SEND", str(logs.output) + r.text + str(self.body))
+        self.assertIn('"finish_reason":"tool_calls"', r.text)
+        self.assertEqual(r.text.count("[DONE]"), 1)
+        self.assertEqual(self.body["max_tokens"], 8192)
+        self.assertEqual(self.body["messages"][1:-1], messages[1:])
+        self.assertIn("Client instructions", self.body["messages"][0]["content"])
+        self.assertIn("[Gateway delivery notice]", self.body["messages"][-1]["content"])
+        self.assertNotIn("delivery notice", str(self.infer.await_args_list[0]))
+        self.assertEqual(len(self.body["tools"]), 2)
+        self.assertEqual(self.infer.await_count, 2)
+
+    async def test_no_tool_delta_on_length_after_edit(self):
+        cut = answer("Starting on the stylesheet")
+        cut["choices"][0]["finish_reason"] = "length"
+        self.infer.side_effect = [cut, answer("Done")]
+        turns = [
+            dict(role="user", content="Build it"),
+            dict(role="tool", tool_call_id="previous", content="assets ready"),
+        ]
+        r = await self.post(
+            "",
+            messages=turns,
+            tools=[dict(type="function", function=dict(name="edit_file"))],
+        )
+        self.assertEqual(r.json()["choices"][0]["message"]["content"], "Done")
+
+    async def test_repeated_truncation_never_dispatches(self):
+        cut = answer("part", tool_calls=[call(prompt="don't render")])
+        cut["choices"][0]["finish_reason"] = "length"
+        self.infer.return_value = cut
+        r = await self.post("Create a poster", max_tokens=32)
+        choice = r.json()["choices"][0]
+        self.assertEqual(choice["finish_reason"], "length")
+        self.assertNotIn("tool_calls", choice["message"])
+        self.assertIn("output limit", choice["message"]["content"])
+        self.assertEqual(self.infer.await_count, 2)
+        self.paint.assert_not_awaited()
+
+    async def test_plain_text_length_preserved(self):
+        cut = answer("partial")
+        cut["choices"][0]["finish_reason"] = "length"
+        self.infer.return_value = cut
+        r = await self.post("Explain", max_tokens=1)
+        self.assertEqual(r.json(), cut)
+        self.infer.assert_awaited_once()
+
+    async def test_truncated_image_continuation_reuses_result(self):
+        view = dict(
+            id="v",
+            type="function",
+            function=dict(name="view_image", arguments=json.dumps({"url": URL})),
+        )
+        cut = answer(None, tool_calls=[view])
+        cut["choices"][0]["finish_reason"] = "length"
+        self.infer.side_effect = [
+            answer(None, tool_calls=[call(prompt="photo")]),
+            cut,
+            answer(None, tool_calls=[view]),
+        ]
+        r = await self.post(
+            "Create a product photo",
+            tools=[dict(type="function", function=dict(name="view_image"))],
+        )
+        choice = r.json()["choices"][0]
+        self.assertEqual(choice["message"]["tool_calls"], [view])
+        self.assertIn(URL, self.body["messages"][-2]["content"])
+        self.assertEqual(len(self.body["tools"]), 1)
+        self.paint.assert_awaited_once()
+
+    async def test_large_multiturn_chat_body(self):
+        # Match the reported request size without spending tokens on synthetic media.
+        body = json.dumps(
+            dict(model="big", messages=[dict(role="user", content="hello")])
+        ).encode()
+        r = await self.client.post("/v1/chat/completions", content=body.ljust(10567246))
+        self.assertEqual(r.status_code, 200)
+        self.infer.assert_awaited_once()
+
+    async def test_chat_body_boundaries(self):
+        from app import chat_body_limit
+
+        self.assertEqual(chat_body_limit({}), 64 * 1024**2)
+        self.assertEqual(
+            chat_body_limit({"gateway": {"max_chat_body_mib": 32}}), 32 * 1024**2
+        )
+        for bad in (0, -1, True, "big"):
+            with self.assertRaises(ValueError):
+                chat_body_limit({"gateway": {"max_chat_body_mib": bad}})
+        body = json.dumps(
+            dict(model="big", messages=[dict(role="user", content="hello")])
+        ).encode()
+
+        async def chunks(extra):
+            yield body[:10]
+            yield body[10:] + extra
+
+        with patch("app.MAX_CHAT_BODY", len(body)):
+            for content in (body, chunks(b"")):
+                r = await self.client.post("/v1/chat/completions", content=content)
+                self.assertEqual(r.status_code, 200)
+            for content in (body + b" ", chunks(b" ")):
+                r = await self.client.post("/v1/chat/completions", content=content)
+                self.assertEqual(r.status_code, 413)
+                self.assertEqual(r.json()["error"]["type"], "invalid_request_error")
+            self.assertEqual(self.infer.await_count, 2)
+
+    async def test_non_chat_body_limit(self):
+        with patch("app.MAX_BODY_SIZE", 3):
+            r = await self.client.post("/v1/completions", content=b"test")
+            self.assertEqual(r.status_code, 413)
+            self.assertIn("3 bytes", r.json()["error"]["message"])

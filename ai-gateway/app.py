@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.responses import JSONResponse
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from dashboard.server import dashboard
 from dashboard.settings import restore_key, state_directory
@@ -68,23 +69,60 @@ async def openai_http_exception_handler(request: Request, exc: HTTPException):
 # ---------------------------------------------------------------------
 # Request size limit middleware
 # ---------------------------------------------------------------------
-MAX_BODY_SIZE = 10 * 1024 * 1024  # 10 MiB – adjust as needed
+def chat_body_limit(config: dict) -> int:
+    mib = config.get("gateway", {}).get("max_chat_body_mib", 64)
+    if type(mib) is not int or mib < 1:
+        raise ValueError("gateway.max_chat_body_mib must be a positive integer")
+    return mib * 1024 * 1024
 
-@app.middleware("http")
-async def limit_body_size(request: Request, call_next):
-    content_length = request.headers.get("content-length")
-    if content_length is not None:
+
+MAX_CHAT_BODY = chat_body_limit(model_manager.config)
+MAX_BODY_SIZE = 10 * 1024 * 1024
+
+
+class RequestSizeLimit:
+    """Reject large declared bodies early and count streamed bytes without buffering."""
+
+    def __init__(self, app: ASGIApp):
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+
+        request = Request(scope)
+        path = scope["path"].removeprefix(scope.get("root_path", ""))
+        limit = MAX_CHAT_BODY if path == "/v1/chat/completions" else MAX_BODY_SIZE
+        detail = f"Request body too large. Maximum allowed is {limit} bytes."
         try:
-            size = int(content_length)
+            declared = int(request.headers.get("content-length", "0"))
+            if declared < 0:
+                raise ValueError
         except ValueError:
-            size = 0
-        if size > MAX_BODY_SIZE:
-            raise HTTPException(
-                status_code=413,
-                detail=f"Request body too large ({size} bytes). Max allowed is {MAX_BODY_SIZE}.",
-            )
-    # If header missing, FastAPI will read the body; we cannot easily limit without reading.
-    return await call_next(request)
+            error = HTTPException(400, "Invalid Content-Length.")
+        else:
+            error = HTTPException(413, detail) if declared > limit else None
+        if error:
+            # Middleware is outside the route exception handler.
+            response = await openai_http_exception_handler(request, error)
+            return await response(scope, receive, send)
+
+        received = 0
+
+        async def limited_receive():
+            nonlocal received
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > limit:
+                    # This runs inside the route while it reads the request.
+                    raise HTTPException(413, detail)
+            return message
+
+        await self.app(scope, limited_receive, send)
+
+
+app.add_middleware(RequestSizeLimit)
 app.include_router(openai_router, prefix="/v1", tags=["OpenAI-compatible API"])
 app.include_router(images_router, prefix="/v1/images", tags=["OpenAI-compatible image API"])
 app.include_router(health_router, prefix="/health", tags=["Operations"])

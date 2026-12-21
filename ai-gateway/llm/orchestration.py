@@ -14,9 +14,17 @@ import httpx
 from fastapi import HTTPException
 
 
-from api.images import generate_image
+from api.images import ImageResult, generate_image
 from llm.eligibility import evaluate, observe
-from tools.internal import Dispatcher, ImageArgs, compatibility
+from tools.internal import (
+    Dispatcher,
+    ImageArgs,
+    RejectedCall,
+    compatibility,
+    add_system_instruction,
+    VIEW_GENERATED,
+    SMALL_EDITS,
+)
 from managers.router_manager import AUTO, STRUCTURED, settings, text_models
 
 logger = logging.getLogger("api.openai")
@@ -64,12 +72,15 @@ def validate_compact(original, result):
         raise ValueError("Invalid compaction")
 
 
-# Single worker, serialized by ModelManager. Store only signed links and hashes.
+# Single worker, serialized by ModelManager. Cache file references, never image bytes.
 RETRIES = OrderedDict()
 
 
 class Chat:
-    def __init__(self, manager, router, client, payload, request):
+    def __init__(
+        self, manager, router, client, payload, request, image_format="inline"
+    ):
+        self.image_format = image_format
         self.manager, self.client = manager, client
         self.auto, self.image = settings(manager)
         self.config = manager.config.get("image_generation", {})
@@ -113,14 +124,62 @@ class Chat:
         )
 
         self.mode = None
-        self.urls = []
+        self.images: list[ImageResult] = []
         self.seen = set()
+        self.retried_length = False
 
     def check(self, name):
         if name not in text_models(self.manager):
             raise ValueError("Select a registered text model for orchestration.")
 
     async def infer(self, name, body, *, compact=False):
+        reply = await self._infer_once(name, body, compact=compact)
+        if compact or not self.mode:
+            return reply
+
+        # Buffered chat turns have no side effects until dispatched. Never
+        # concatenate truncated JSON or send partial commands to the client.
+        choice = reply["choices"][0]
+        if choice.get("finish_reason") != "length":
+            return reply
+        message = choice["message"]
+        interrupted = (
+            message.get("tool_calls")
+            or "<generate_image>" in (message.get("content") or "")
+            or (self.payload.get("tools") and body["messages"][-1]["role"] == "tool")
+        )
+        if not interrupted:
+            return reply
+        if not self.retried_length:
+            self.retried_length = True
+            retry = deepcopy(body)
+            notice = (
+                "[Gateway delivery notice] The previous tool request was too long and was "
+                "discarded before execution. Only send the smallest next part now. "
+                "Write at most THREE lines or ONE item, then close the tool call and wait "
+                "for the result. The rest can follow in later turns."
+            )
+            if retry["messages"][-1]["role"] == "tool":
+                # Put the notice next to the tool result. Chat templates reject
+                # trailing system messages. This belongs only to the retry, never
+                # the client's transcript, session or the next tool invocation.
+                retry["messages"].append({"role": "user", "content": notice})
+            else:
+                add_system_instruction(retry, notice)
+            event(f"Tool turn retry model={name} reason=length")
+            reply = await self._infer_once(name, retry)
+            choice = reply["choices"][0]
+            if choice.get("finish_reason") != "length":
+                return reply
+        event(f"Tool turn stopped model={name} reason=length retry_exhausted=true")
+        choice.pop("logprobs", None)
+        choice["message"] = {
+            "role": "assistant",
+            "content": "The model reached its output limit again. No calls from the interrupted turn ran. Continue with a smaller step or raise the client output limit.",
+        }
+        return reply
+
+    async def _infer_once(self, name, body, *, compact=False):
         self.check(name)
         model = self.manager.registry.get(name)
         start = time.monotonic()
@@ -142,8 +201,23 @@ class Chat:
             ),
             model.timeout,
         )
+        choice = reply["choices"][0]
+        finish = choice.get("finish_reason")
+        if finish not in (
+            "stop",
+            "length",
+            "tool_calls",
+            "content_filter",
+            "function_call",
+        ):
+            finish = "unknown"
+        usage = reply.get("usage") or {}
+        output = usage.get("completion_tokens") if isinstance(usage, dict) else None
+        calls = (choice.get("message") or {}).get("tool_calls")
         event(
-            f"Inference model={name} load={started - start:.3f}s duration={time.monotonic() - started:.3f}s"
+            f"Inference model={name} load={started - start:.3f}s duration={time.monotonic() - started:.3f}s "
+            f"finish={finish} completion_tokens={output if type(output) is int else 'unknown'} "
+            f"tool_calls={len(calls) if isinstance(calls, list) else 0}"
         )
         timings = reply.get("timings") or {}
         if not compact and isinstance(timings, dict):
@@ -304,7 +378,7 @@ class Chat:
             "<generate_image" in value or self.echoes_instructions(value)
             for value in (args.prompt, args.negative_prompt)
         ):
-            raise ValueError("Invalid image description.")
+            raise RejectedCall("invalid_prompt", "Provide only the visual description.")
         size = (
             self.payload.get("size")
             or self.config.get("allowed_sizes", ["1024x1024"])[0]
@@ -315,9 +389,12 @@ class Chat:
             not re.fullmatch(r"[1-9]\d{1,3}x[1-9]\d{1,3}", size)
             or any(not 64 <= int(v) <= 4096 or int(v) % 8 for v in size.split("x"))
             or size not in self.config.get("allowed_sizes", ["1024x1024"])
-            or args.count + len(self.urls) > self.image.max_images
+            or args.count + len(self.images) > self.image.max_images
         ):
-            raise ValueError("Unsupported image size or count")
+            raise RejectedCall(
+                "unsupported_size",
+                "Use a configured image size or omit both dimensions.",
+            )
         return size
 
     async def generate(self, args, source):
@@ -329,13 +406,13 @@ class Chat:
         )
         self.seen.add(args.prompt)
         start = time.monotonic()
-        old = len(self.urls)
+        old = len(self.images)
         try:
             for _ in range(args.count):
-                key = (self.digest, len(self.urls))
+                key = (self.digest, len(self.images))
                 now = time.monotonic()
                 if self.key and key in RETRIES and RETRIES[key][0] > now:
-                    self.urls.append(RETRIES[key][1])
+                    self.images.append(RETRIES[key][1])
                     continue
                 result = await generate_image(
                     args.prompt,
@@ -344,18 +421,18 @@ class Chat:
                     negative_prompt=args.negative_prompt,
                     seed=args.seed,
                 )
-                self.urls.append(result.url)
+                self.images.append(result)
                 if self.key:
                     RETRIES[key] = (
                         time.monotonic()
                         + min(240, int(self.config.get("signed_url_ttl_seconds", 300))),
-                        result.url,
+                        result,
                     )
                     if len(RETRIES) > 256:
                         RETRIES.popitem(last=False)
-            return self.urls[old:]
+            return [image.url for image in self.images[old:]]
         finally:
-            n = len(self.urls) - old
+            n = len(self.images) - old
             logger.info(
                 "Orchestration %s",
                 f"Image completed source={source} request={self.name} image={self.config.get('model')} duration={time.monotonic() - start:.3f}s generated={n} success={n == args.count}",
@@ -373,7 +450,64 @@ class Chat:
         if args.count > self.image.max_images:
             raise HTTPException(400, "Too many images requested.")
         await self.generate(args, "explicit_image_id")
-        return self.urls
+        return [image.url for image in self.images]
+
+    def continuation(self, msg, calls, results, native):
+        """Complete the task with the original client tools and no new internal grants."""
+        body = deepcopy(self.payload)
+        if not body.get("tools"):
+            # Some servers reject even tool_choice=auto without a tool list.
+            body.pop("tool_choice", None)
+            body.pop("parallel_tool_calls", None)
+        history = body["messages"]
+        instruction = (
+            "The image tool succeeded. Continue the original task, using the available "
+            "client tools for any remaining actions. Use the exact signed URL to retrieve "
+            "the PNG. Do not generate it again."
+        )
+        if self.dispatcher.has_viewer:
+            instruction = VIEW_GENERATED + " " + instruction
+        if self.dispatcher.file_tools:
+            add_system_instruction(body, SMALL_EDITS)
+        if native:
+            history.append(
+                {
+                    "role": "assistant",
+                    "content": msg.get("content") or "",
+                    "tool_calls": calls,
+                }
+            )
+            for call, result in zip(calls, results, strict=True):
+                history.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call["id"],
+                        "content": json.dumps({**result, "next_step": instruction}),
+                    }
+                )
+        else:
+            # Structured models and templates that reject historical tool calls
+            # can use a compact result in the leading system context.
+            note = instruction + "\nImage results: " + json.dumps(results)
+            add_system_instruction(body, note)
+        return body
+
+    async def resume(self, msg, calls, results):
+        native = self.mode == "native"
+        event(f"InternalTools continuation model={self.name} mode={self.mode}")
+        try:
+            return await self.infer(
+                self.name, self.continuation(msg, calls, results, native)
+            )
+        except httpx.HTTPStatusError as exc:
+            status = exc.response.status_code
+            if not native or status not in (400, 422, 500):
+                raise
+            # Retry only the inference request. The completed image job stays committed.
+            event(f"InternalTools continuation retry status={status} mode=context")
+            return await self.infer(
+                self.name, self.continuation(msg, calls, results, False)
+            )
 
     async def execute(self):
         body = self.dispatcher.inject(self.mode)
@@ -390,47 +524,59 @@ class Chat:
             self.mode = "structured"
             event("InternalTools retry mode=structured")
             reply = await self.infer(self.name, self.dispatcher.inject(self.mode))
-        choice = reply["choices"][0]
-        msg = choice["message"]
-        for key in ("reasoning", "reasoning_content"):
-            msg.pop(key, None)
-        if self.echoes_instructions(msg.get("content") or ""):
-            raise HTTPException(502, "The model echoed tool instructions.")
-        resume = await self.dispatcher.dispatch(choice, self.mode, event)
+        for attempt in range(2):
+            choice = reply["choices"][0]
+            msg = choice["message"]
+            for key in ("reasoning", "reasoning_content"):
+                msg.pop(key, None)
+            if self.echoes_instructions(msg.get("content") or ""):
+                raise HTTPException(502, "The model echoed tool instructions.")
+            resume = await self.dispatcher.dispatch(choice, self.mode, event)
+            if not isinstance(resume, RejectedCall):
+                break
+            # Keep simultaneous client calls intact. Only reconsider a rejected
+            # preflight with no side effects and no pending client work.
+            if (
+                attempt
+                or msg.get("tool_calls")
+                or not self.payload.get("tools")
+                or resume.code == "incomplete_turn"
+            ):
+                return reply
+            event(f"InternalTools correction model={self.name} reason={resume.code}")
+            try:
+                reply = await self.infer(
+                    self.name, self.dispatcher.inject(self.mode, correction=resume)
+                )
+            except (
+                httpx.HTTPError,
+                RuntimeError,
+                TimeoutError,
+                ValueError,
+                HTTPException,
+            ) as exc:
+                event(f"InternalTools correction failed error={type(exc).__name__}")
+                return reply
         if resume:
             calls, results = resume
-            # One final text turn without internal grants. Preserve external tools.
-            follow = deepcopy(self.payload)
-            history = follow["messages"]
-            if self.mode == "native":
-                history.append({**msg, "tool_calls": calls})
-                for c, result in zip(calls, results):
-                    history.append(
-                        dict(
-                            role="tool",
-                            tool_call_id=c["id"],
-                            content=json.dumps(result),
-                        )
-                    )
-            else:
-                history.append(
-                    dict(role="system", content="Image results: " + json.dumps(results))
-                )
-            history.append(
-                dict(
-                    role="system",
-                    content="Finish the remaining work with these results. No further image calls.",
-                )
-            )
             try:
-                final = await self.infer(self.name, follow)
-                result = final["choices"][0]["message"]
+                final = await self.resume(msg, calls, results)
+                final_choice = final["choices"][0]
+                result = final_choice["message"]
+                for key in ("reasoning", "reasoning_content"):
+                    result.pop(key, None)
+                external = result.get("tool_calls") or []
                 if any(
                     c.get("function", {}).get("name") in self.dispatcher.grants
-                    for c in result.get("tool_calls") or []
+                    for c in external
                 ) or "<generate_image" in (result.get("content") or ""):
-                    raise ValueError()
-                reply, msg = final, result
+                    raise ValueError("Repeated internal invocation")
+                if external and final_choice.get("finish_reason") in (None, "stop"):
+                    final_choice["finish_reason"] = "tool_calls"
+                event(
+                    f"InternalTools continuation complete model={self.name} client_calls={len(external)}"
+                )
+                reply = final
             except (
                 httpx.HTTPError,
                 RuntimeError,
@@ -439,11 +585,16 @@ class Chat:
                 HTTPException,
                 KeyError,
                 IndexError,
-            ):
-                msg["content"] = "Could not resume text generation."
-        if self.urls:
-            content = msg.get("content") or ""
-            msg["content"] = "\n".join(
-                filter(None, [content, *(u for u in self.urls if u not in content)])
-            )
+                TypeError,
+                AttributeError,
+            ) as exc:
+                status = getattr(getattr(exc, "response", None), "status_code", None)
+                reason = f"HTTP {status}" if status else type(exc).__name__
+                event(
+                    f"InternalTools continuation failed model={self.name} error={reason}"
+                )
+                msg["content"] = (
+                    f"Image saved. The follow-up request to the model failed ({reason}). "
+                    "Continue with the image below to finish the remaining work."
+                )
         return reply

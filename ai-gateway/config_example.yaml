@@ -8,6 +8,7 @@
 
 gateway:
   request_timeout: 600
+  max_chat_body_mib: 64
   idle_timeout_seconds: 600
   session_directory: sessions
   max_recent_messages: 20

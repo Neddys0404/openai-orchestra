@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
+import re
 import time
 import uuid
 from contextlib import aclosing
@@ -147,7 +149,7 @@ def _image_stream_chunk(
 
 
 def make_chat_completion_response(
-    image: ImageResult | list[str], model_name: str
+    image: ImageResult | list[str], model_name: str, image_format: str = "markdown"
 ) -> dict[str, Any]:
     """Serialize one image or a batch of signed links."""
     return {
@@ -160,7 +162,10 @@ def make_chat_completion_response(
         "choices": [
             {
                 "index": 0,
-                "message": {"role": "assistant", "content": _image_chat_content(image)},
+                "message": {
+                    "role": "assistant",
+                    "content": _image_chat_content(image, image_format),
+                },
                 "finish_reason": "stop",
             }
         ],
@@ -168,15 +173,26 @@ def make_chat_completion_response(
     }
 
 
-def _image_chat_content(image: ImageResult | list[str]) -> str:
-    """Return portable chat text without Markdown or embedded image data.
-
-    Chat Completions streams text deltas. The generated image remains available
-    through the gateway's Images API URL, which a frontend may render as a link
-    or preview without needing to parse a non-standard assistant image part.
-    """
+def _image_chat_content(
+    image: ImageResult | list[str], image_format: str, text: str = ""
+) -> str:
+    """Keep previews in portable assistant content, never in client tool arguments."""
     urls = [image.url] if isinstance(image, ImageResult) else image
-    return "I've generated your image: " + "\n".join(urls)
+    parts = [text] if text else []
+    for index, url in enumerate(urls, 1):
+        if image_format == "url":
+            if url not in text:
+                parts.append(url)
+        elif not re.search(r"!\[[^\]\n]*\]\(" + re.escape(url) + r"\)", text):
+            # Models sometimes echo the tool URL on its own line.
+            parts = [line for line in parts if line.strip() != url]
+            parts.append(f"![Generated image {index}]({url})")
+    return "\n\n".join(parts)
+
+
+def _inline_png(image: ImageResult):
+    data = base64.b64encode(image.path.read_bytes()).decode("ascii")
+    return {"type": "image_url", "image_url": {"url": "data:image/png;base64," + data}}
 
 
 async def _connected(request, work):
@@ -197,19 +213,42 @@ async def _connected(request, work):
 
 async def _result(chat, session_id, original):
     if chat.dedicated:
-        reply = make_chat_completion_response(await chat.standalone(), chat.name)
+        reply = make_chat_completion_response(
+            await chat.standalone(), chat.name, chat.image_format
+        )
     elif chat.mode:
         reply = await chat.execute()
+        if chat.images:
+            message = reply["choices"][0]["message"]
+            message["content"] = _image_chat_content(
+                [image.url for image in chat.images],
+                # Some clients block remote Markdown embeds. Their viewer
+                # handles the preview while the signed link remains usable.
+                "url"
+                if chat.dispatcher.has_viewer and chat.image_format == "inline"
+                else chat.image_format,
+                message.get("content") or "",
+            )
     else:
         reply = await chat.infer(chat.name, chat.payload)
     if session_id:
         await session_manager.save(
             session_id, original + [c["message"] for c in reply["choices"]]
         )
-    if chat.urls:
+    if chat.images:
+        # Attach only after saving text history. Data URLs never enter model context.
+        if chat.image_format == "inline":
+            attachments = []
+            for image in chat.images:
+                try:
+                    attachments.append(await asyncio.to_thread(_inline_png, image))
+                except OSError:
+                    logger.warning("Orchestration %s", "Image attachment read failed")
+            if attachments:
+                reply["choices"][0]["message"]["images"] = attachments
         logger.info(
             "Orchestration %s",
-            f"Image response ready model={chat.name} images={len(chat.urls)} stream={bool(chat.payload.get('stream'))}",
+            f"Image response ready model={chat.name} images={len(chat.images)} stream={bool(chat.payload.get('stream'))}",
         )
     return reply
 
@@ -227,6 +266,7 @@ async def _buffered_stream(chat, session_id, original):
         choice = reply["choices"][0]
         delta = choice["message"].copy()
         content = delta.pop("content", None) or ""
+        images = delta.pop("images", None) or []
         if delta.get("tool_calls"):
             delta["tool_calls"] = [
                 dict(call, index=i) for i, call in enumerate(delta["tool_calls"])
@@ -236,6 +276,8 @@ async def _buffered_stream(chat, session_id, original):
             yield _image_stream_chunk(
                 ident, chat.name, {"content": content[i : i + 256]}
             )
+        for image in images:
+            yield _image_stream_chunk(ident, chat.name, {"images": [image]})
         yield _image_stream_chunk(
             ident, chat.name, {}, choice.get("finish_reason") or "stop"
         )
@@ -276,7 +318,24 @@ async def chat_completions(request: Request):
     try:
         body = ChatCompletionRequest(**await request.json())
         payload = body.model_dump(exclude_unset=True)
+        payload.pop("image_response_format", None)
         original = payload["messages"]
+        for message in original:
+            # Some clients replay our output-only attachments with tool results.
+            if message["role"] == "assistant" and isinstance(
+                message.get("images"), list
+            ):
+                if any(
+                    isinstance(part, dict)
+                    and isinstance(part.get("image_url"), dict)
+                    and str(part["image_url"].get("url", "")).startswith(
+                        "data:image/png;base64,"
+                    )
+                    for part in message["images"]
+                ):
+                    message.pop("images")
+    except HTTPException:
+        raise
     except Exception as error:
         raise HTTPException(400, "Invalid chat request.") from error
     await _admit()
@@ -288,11 +347,22 @@ async def chat_completions(request: Request):
         session_id = request.headers.get("x-session-id")
         if session_id:
             payload["messages"] = await session_manager.context(session_id, original)
-        chat = Chat(model_manager, router_manager, client, payload, request)
+        chat = Chat(
+            model_manager,
+            router_manager,
+            client,
+            payload,
+            request,
+            body.image_response_format,
+        )
         await _connected(request, chat.prepare())
         model_name = chat.name
         route = (
-            "image_gen" if chat.dedicated else "auto_compact" if chat.alias else "explicit"
+            "image_gen"
+            if chat.dedicated
+            else "auto_compact"
+            if chat.alias
+            else "explicit"
         )
         logger.info("Selected %s via %s", model_name, route)
         if body.stream:
@@ -348,6 +418,8 @@ async def completions(request: Request):
         body_obj = await request.json()
         body = CompletionRequest(**body_obj)
         model_name = body.model
+    except HTTPException:
+        raise
     except Exception as error:
         raise HTTPException(status_code=400, detail=str(error)) from error
 
