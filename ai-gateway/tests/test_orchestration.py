@@ -98,6 +98,54 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
     def body(self):
         return self.infer.await_args.args[1]
 
+    async def test_vision_before_layers(self):
+        self.images["enabled"] = False
+        self.auto.update(
+            image_to_text=True,
+            layers=[dict(name="Check", model_id="small", system_prompt="check")],
+        )
+        pic = dict(type="image_url", image_url=dict(url="data:image/png;base64,AA=="))
+        self.infer.side_effect = [answer("Error 42"), answer("review"), answer("ok")]
+        r = await self.post([pic, pic], model="auto")
+        self.assertEqual(r.status_code, 200)
+        vision, layer, final = [c.args[1] for c in self.infer.await_args_list]
+        self.assertEqual(vision["messages"][1]["content"][1], pic)
+        for body in (layer, final):
+            self.assertNotIn("image_url", str(body))
+            self.assertEqual(str(body).count("Error 42"), 2)
+        self.assertIn("review", str(final))
+
+    async def test_vision_failure_and_direct_bypass(self):
+        self.images["enabled"] = False
+        self.auto.update(image_to_text=True)
+        pic = dict(type="image_url", image_url=dict(url="data:image/png;base64,AA=="))
+        self.infer.side_effect = [answer("ok"), answer(""), answer("ok"), answer("")]
+        await self.post([pic], model="big")
+        self.assertEqual(self.infer.await_count, 1)
+        await self.post([pic], model="auto")
+        self.assertEqual(self.body["messages"][-1]["content"], [pic])
+        self.auto["fallback_to_original"] = False
+        self.assertEqual((await self.post([pic], model="auto")).status_code, 502)
+
+    async def test_sixteen_layers_reach_execution_in_order(self):
+        self.images["enabled"] = False
+        self.auto.update(
+            enabled=False,
+            layers=[
+                dict(name=str(i), model_id="small", system_prompt=f"step {i}")
+                for i in range(16)
+            ],
+        )
+        self.infer.side_effect = [answer(f"note-{i}.") for i in range(16)] + [
+            answer("final")
+        ]
+        result = await self.post("test", model="auto")
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(self.infer.await_count, 17)
+        content = self.body["messages"][-1]["content"]
+        self.assertEqual(content.count("note-"), 16)
+        self.assertTrue(content.endswith("note-15."))
+
     async def test_ordered_layers_after_compaction(self):
         self.images["enabled"] = False
         self.auto["layers"] = [

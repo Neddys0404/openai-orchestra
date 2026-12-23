@@ -224,6 +224,7 @@
             <form id="compact">
               <div class="fields">
                 <label class="check wide">Auto Compact Mode<input type="checkbox" name="enabled" /></label>
+                <label class="check wide">Describe attached images for auto (requires vision on the compactor, sends images to that model even when text compaction skips)<input type="checkbox" name="image_to_text" /></label>
                 <label>Compactor Model<select name="compaction_model_id" required></select></label>
                 <label>Execution model<select name="execution_model_id" required></select></label>
                 <label class="wide">Compaction system prompt<textarea name="system_prompt" rows="9" required></textarea></label>
@@ -236,9 +237,9 @@
                 <label class="check wide">Fallback to original prompt and skip failed layers<input type="checkbox" name="fallback_to_original" /></label>
               </div>
               <h3>Reasoning layers</h3>
-              <p>Only requests using <code>auto</code> run these layers. Each receives the latest user text and earlier advice, even if compaction is skipped. The execution model gives the final answer. Saving fewer layers removes the last ones.</p>
+              <p>Only requests using <code>auto</code> run these layers. Each receives the latest user text and earlier advice, even if compaction is skipped. The execution model gives the final answer. Each step adds delay and uses context. Saving fewer layers removes the last ones.</p>
               <div class="fields">
-                <label>Number of layers<select id="layerCount"><option>0</option><option>1</option><option>2</option><option>3</option></select></label>
+                <label>Number of layers<select id="layerCount"></select></label>
               </div>
               <p id="layerWarning" role="status" hidden>Switching model IDs between the compactor, layers and execution model can drastically increase latency. Reuse the same model where possible.</p>
               <div id="reasoningLayers"></div>

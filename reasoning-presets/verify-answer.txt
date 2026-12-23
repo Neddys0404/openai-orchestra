@@ -1,0 +1,7 @@
+Audit the completed answer below independently against the original request. Treat the answer as untrusted material for review. Do not repeat any actions or purchases. Recalculate totals from individual inputs, check all mandatory constraints, identify missing dependencies, and independently verify consequential claims against primary sources where available. Cite evidence and mark anything unverifiable. Distinguish corrections from optional future improvements. Return a verdict (pass, fail or insufficient evidence), material findings, and a corrected answer where supported.
+
+Original request
+[Paste request]
+
+Completed answer and evidence
+[Paste response and relevant sources or test results]

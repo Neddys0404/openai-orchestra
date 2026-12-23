@@ -18,10 +18,11 @@ gateway:
   require_api_key: true
 
 auto_compact:
+  image_to_text: false  # Requires vision on compaction_model_id
   enabled: true
   compaction_model_id: classifier
   execution_model_id: chat
-  # Only explicit model "auto" runs these 0–3 layers, even if compaction skips.
+  # Only explicit model "auto" runs these 0–16 layers, even if compaction skips.
   # Switching model IDs can drastically increase latency. Replace [] to enable.
   layers: []
   #   - name: Planner

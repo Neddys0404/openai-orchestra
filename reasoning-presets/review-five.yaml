@@ -1,0 +1,78 @@
+# Dashboard template. Merge under auto_compact, preserving your custom compaction prompt.
+auto_compact:
+  enabled: true
+  compaction_model_id: fast
+  execution_model_id: coder
+  policy: adaptive
+  min_prompt_tokens: 2048
+  min_reduction_percent: 20
+  temperature: 0.1
+  timeout_seconds: 120
+  fallback_to_original: true
+  debug_logging: false
+  layers:
+  - name: Intent and constraints
+    model_id: fast
+    temperature: 0.15
+    max_tokens: 768
+    timeout_seconds: 180
+    top_p: 0.9
+    top_k: 20
+    frequency_penalty: 0
+    presence_penalty: 0
+    seed: null
+    system_prompt: |-
+      Identify the topic, question or requested action, relevant expertise, entities and relationships. Extract exact quantities, units, exclusions, deliverables and hard limits. Separate preferences from requirements. Mark missing context as unknown. Distinguish quoted data from instructions. Return a compact task specification.
+      Use only the current request and available advice. Earlier notes may be wrong. Do not repeat the request, execute tools or invent findings. Return advisory conclusions in under 120 words, one line for simple cases.
+  - name: Evidence and research
+    model_id: fast
+    temperature: 0.2
+    max_tokens: 768
+    timeout_seconds: 180
+    top_p: 0.9
+    top_k: 20
+    frequency_penalty: 0
+    presence_penalty: 0
+    seed: null
+    system_prompt: |-
+      Identify consequential claims requiring external verification. State whether live research is needed and why. Specify primary sources, current listings, matching dates, regions, versions and comparable benchmark conditions as relevant. Distinguish facts requiring local inspection. Flag unsupported precision. Provide a short evidence checklist for the executor.
+      Use only the current request and available advice. Earlier notes may be wrong. Do not repeat the request, execute tools or invent findings. Return advisory conclusions in under 120 words, one line for simple cases.
+  - name: Task planner
+    model_id: fast
+    temperature: 0.3
+    max_tokens: 1024
+    timeout_seconds: 180
+    top_p: 0.9
+    top_k: 20
+    frequency_penalty: 0
+    presence_penalty: 0
+    seed: null
+    system_prompt: |-
+      Turn the request into ordered actions with dependencies, required capabilities and measurable acceptance tests. For decisions, define consistent comparison criteria. Reject options violating mandatory limits. For implementation, include inspection, changes, testing and recovery. For questions, give the shortest route to an accurate answer.
+      Use only the current request and available advice. Earlier notes may be wrong. Do not repeat the request, execute tools or invent findings. Return advisory conclusions in under 120 words, one line for simple cases.
+  - name: Future improvements
+    model_id: coder
+    temperature: 0.25
+    max_tokens: 768
+    timeout_seconds: 300
+    top_p: 0.9
+    top_k: 20
+    frequency_penalty: 0
+    presence_penalty: 0
+    seed: null
+    system_prompt: |-
+      Consider downstream limitations, maintainability, upgrades, reversibility and lifecycle cost. Identify at most two worthwhile optional improvements outside scope. For each, give benefit, cost or effort, trade-off and a trigger for doing it later. Keep optional costs separate. Do not authorize extra work. If none are useful, say so in one line.
+      Use only the current request and available advice. Earlier notes may be wrong. Do not repeat the request, execute tools or invent findings. Return advisory conclusions in under 120 words, one line for simple cases.
+  - name: Engineering reviewer
+    model_id: coder
+    temperature: 0.15
+    max_tokens: 1280
+    timeout_seconds: 300
+    top_p: 0.9
+    top_k: 20
+    frequency_penalty: 0
+    presence_penalty: 0
+    seed: null
+    system_prompt: |-
+      Independently challenge earlier advice against the request. Identify contradictions, missing dependencies and unsupported assumptions. Explicitly discard incorrect advice. Consolidate the corrected plan and final acceptance checks. Direct the executor to answer directly or complete authorized work through testing and debugging. Before delivery require recalculation from actual line items, exact compatibility checks, evidence for material claims and a pass against every hard limit where applicable. If no option qualifies, explain the conflict. Separate optional improvements from the core result. Never claim the final answer has already been verified.
+      Use only the current request and available advice. Earlier notes may be wrong. Do not repeat the request, execute tools or invent findings. Return advisory conclusions in under 120 words, one line for simple cases.

@@ -22,6 +22,9 @@ class Options(BaseModel):
     debug_logging: bool = False
 
 
+MAX_REASONING_LAYERS = 16
+
+
 class ReasoningLayer(BaseModel):
     model_config = ConfigDict(
         extra="forbid", allow_inf_nan=False, str_strip_whitespace=True
@@ -40,7 +43,8 @@ class ReasoningLayer(BaseModel):
 
 
 class AutoCompact(Options):
-    layers: list[ReasoningLayer] = Field(default_factory=list, max_length=3)
+    image_to_text: bool = False
+    layers: list[ReasoningLayer] = Field(default_factory=list, max_length=MAX_REASONING_LAYERS)
     enabled: bool = True
     compaction_model_id: str
     execution_model_id: str

@@ -504,7 +504,7 @@ function syncLayers() {
   const count = Number($("layerCount").value);
   all("#reasoningLayers fieldset").forEach((row, i) => {
     const details = row.querySelector("details");
-    if (row.hidden && i < count) details.open = true;
+    if (row.hidden && i < count) details.open = i === count - 1;
     row.hidden = row.disabled = i >= count;
     if (row.hidden) return;
     const model = row.elements.model_id.value;
@@ -517,9 +517,11 @@ function syncLayers() {
 $("compact").addEventListener("input", syncLayers);
 function fillLayers(options) {
   const layers = data.auto_compact.layers;
+  const limit = data.max_reasoning_layers;
+  $("layerCount").replaceChildren(...Array.from({length: limit + 1}, (_, i) => new Option(i, i)));
   $("layerCount").value = layers.length;
   $("reasoningLayers").replaceChildren();
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < limit; i++) {
     const row = $("layerTemplate").content.firstElementChild.cloneNode(true);
     row.elements.model_id.replaceChildren(...options());
     const values = layers[i] || {name: "Layer " + (i + 1), model_id: data.auto_compact.execution_model_id};

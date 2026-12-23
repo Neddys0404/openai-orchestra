@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from managers.router_manager import AutoCompact, settings, text_models, image_options
+from managers.router_manager import MAX_REASONING_LAYERS, AutoCompact, settings, text_models, image_options
 from models.registry import ModelDefinition, ModelRegistry
 
 from .config import document, save
@@ -521,6 +521,7 @@ class Control:
                 context=cfg.get("max_context", 8192),
                 gpu=cfg.get("gpu", 0),
                 kv=cfg.get("kv", "int8"),
+                vision=bool(cfg.get("model_options", {}).get("vision")),
             )
         else:
             args = command_args(model)
@@ -578,6 +579,7 @@ class Control:
         return dict(
             slots=slots,
             image=self.images.snapshot(),
+            max_reasoning_layers=MAX_REASONING_LAYERS,
             auto_compact=settings(self.manager)[0].model_dump(),
             text_models=text_models(self.manager),
             key_rotated=bool(self.manager.api_digest),
