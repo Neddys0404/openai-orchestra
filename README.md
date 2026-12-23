@@ -1,8 +1,8 @@
 # OpenAI Orchestra
 
-OpenAI Orchestra gives clients one OpenAI-compatible API for local **llama.cpp**, local **Basalt** and **remote** models. Clients can choose a model directly or use Auto Compact Mode with a fixed execution model. Orchestra starts managed servers on demand, queues requests and releases GPU resources when switching models or generating images.
+OpenAI Orchestra gives clients one OpenAI-compatible API for local **llama.cpp**, local **Basalt** and **remote** models. Clients can choose a model directly or use Auto Compact Mode with up to three optional reasoning layers before a fixed execution model. Orchestra starts managed servers on demand, queues requests and releases GPU resources when switching models or generating images.
 
-[Quick start](#quick-start) · [Dashboard](#model-dashboard) · [Engine selection](#choose-an-engine-in-configyaml) · [Auto Compact](#auto-compact-mode-and-migration) · [Routing](#switch-engines-without-changing-clients) · [Basalt installation](#install-basalt-and-qwen4) · [API](#use-the-api) · [Images](#image-generation) · [Docker](#docker) · [Services](#persistent-services) · [Troubleshooting](#troubleshooting)
+[Quick start](#quick-start) · [Dashboard](#model-dashboard) · [Engine selection](#choose-an-engine-in-configyaml) · [Auto Compact](#auto-compact-mode-and-migration) · [Reasoning layers](#reasoning-layers) · [Routing](#switch-engines-without-changing-clients) · [Basalt installation](#install-basalt-and-qwen4) · [API](#use-the-api) · [Images](#image-generation) · [Docker](#docker) · [Services](#persistent-services) · [Troubleshooting](#troubleshooting)
 
 ## Quick start
 
@@ -109,7 +109,7 @@ Enable **Keep model loaded** and click **Save & load** to keep that ID in memory
 
 Expand **Auto Compact Mode**, **Image generation** or **Gateway API key** independently. Collapsing a section keeps edits in the form. Save each section before leaving the page.
 
-**Auto Compact Mode** lets you select the compaction and execution models separately. The collapsed row shows the saved model IDs. See [Auto Compact Mode and migration](#auto-compact-mode-and-migration) for routing defaults.
+**Auto Compact Mode** lets you select the compaction and execution models separately. Under **Reasoning layers**, choose zero to three intermediate steps for `auto`. The collapsed row shows the saved names and model IDs. See [Auto Compact Mode and migration](#auto-compact-mode-and-migration) for routing defaults.
 
 **Gateway API key** controls API clients on port 8000. Generate a random key or enter and confirm 24–256 printable ASCII characters without spaces. Copy it to your password manager before clicking **Change API key**. The previous key stops working for new requests immediately. The dashboard key, upstream credentials and YAML stay unchanged. Signed image links using the gateway key expire on rotation unless you set a separate `signed_url_secret`.
 
@@ -180,6 +180,7 @@ auto_compact:
   enabled: true
   compaction_model_id: classifier
   execution_model_id: local-chat
+  layers: []
   min_prompt_tokens: 2048
   min_reduction_percent: 20
   policy: adaptive
@@ -286,6 +287,35 @@ Existing YAML values take precedence. For the new defaults on an upgraded gatewa
 **Always** attempts eligible requests at or above the threshold. **When Loaded** checks readiness without starting a model. **Adaptive** compares the cost of loading, switching and rewriting with the time saved processing fewer input tokens. It favors keeping the execution model resident. It uses recent in-process measurements where available, including prompt processing rates reported by the backend, and conservative estimates otherwise. It may skip even long requests. Use Always to measure a new compactor on representative input, then switch back to Adaptive. Estimates reset on restart.
 
 Only the final user text is eligible for rewriting. Prior turns, tools, tool results, system and developer messages and attachments stay intact. Code-like turns and multiple text parts bypass rewriting. The reduction percentage applies to the rewritten text. Failed or invalid compaction falls back to the original unless `fallback_to_original: false`. A remote compactor receives user text. Check **Logs** for decisions, timing, reduction and fallback reasons. A skipped compaction never starts the compactor.
+
+### Reasoning layers
+
+Open **Settings → Auto Compact Mode → Reasoning layers**. Choose **0–3** layers, expand each row, then set its name, registered text model ID and system prompt. Save Auto Compact settings to write the ordered list to `config.yaml`. Reducing the count and saving removes the trailing layers. Zero is the default and keeps the existing workflow.
+
+For example, add this list inside the existing `auto_compact` section, replacing `layers: []`. Substitute your own model IDs. The planner proposes an approach, the reviewer checks it, and the execution model answers.
+
+```yaml
+  layers:
+    - name: Planner
+      model_id: local-chat
+      system_prompt: "Identify constraints and propose a short implementation plan. Do not execute it."
+      temperature: 0.2
+      max_tokens: 512
+      timeout_seconds: 120
+    - name: Reviewer
+      model_id: local-chat
+      system_prompt: "Check the plan against the request. Recommend corrections and acceptance tests."
+      temperature: 0.1
+      top_p: 0.9
+```
+
+**Latency warning.** Each layer adds a sequential inference call before the first response token. Switching model IDs between the compactor, layers and execution model can drastically increase latency when weights must be unloaded and reloaded. Start with one layer using the execution model. Check **Logs** for `Auto layer` timings and failures.
+
+- Only an explicit `"model": "auto"` chat turn ending in user text runs layers. Direct IDs, `gateway`, omitted model IDs, tool results and image-only inputs bypass them.
+- Layers run after the compaction decision, even when compaction is disabled or skipped. Each receives the current user text (compacted if accepted) and all earlier advice. Remote layers see this text, including code. History, attachments and client tools stay with the execution model.
+- Advice is appended to the current user message for execution. It does not replace the request, enter stored session history or stream separately. The execution model retains control of tool calls and image generation.
+- Defaults are temperature `0.2`, `max_tokens: 1024` and `timeout_seconds: 120` per layer including startup. **Advanced parameters** supports `top_p`, `top_k`, `frequency_penalty`, `presence_penalty` and `seed`. Leave fields blank to inherit backend defaults. Support varies by engine.
+- With `fallback_to_original: true`, a failed, empty or truncated layer is skipped and successful advice is retained. Set it to `false` to stop with HTTP 502 on a layer failure. Renaming a model updates layer references. Reassign referenced layers before deleting a model.
 
 ### Lifecycle and resource management
 

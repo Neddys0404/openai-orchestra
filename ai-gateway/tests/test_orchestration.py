@@ -98,6 +98,96 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
     def body(self):
         return self.infer.await_args.args[1]
 
+    async def test_ordered_layers_after_compaction(self):
+        self.images["enabled"] = False
+        self.auto["layers"] = [
+            dict(name="Plan", model_id="small", system_prompt="Plan it", top_p=0.7),
+            dict(name="Review", model_id="big", system_prompt="Check it", seed=0),
+            dict(
+                name="Decide", model_id="big", system_prompt="Pick one", max_tokens=50
+            ),
+        ]
+        self.infer.side_effect = [
+            answer(x) for x in ("Test alpha", "plan", "review", "decision", "done")
+        ]
+        r = await self.post(
+            "Please please test alpha",
+            model="auto",
+            temperature=0.8,
+            tools=[{"type": "function"}],
+        )
+        self.assertEqual(r.status_code, 200)
+        calls = [c.args[1] for c in self.infer.await_args_list]
+        self.assertEqual(
+            [c["model"] for c in calls], ["small", "small", "big", "big", "big"]
+        )
+        self.assertEqual(calls[1]["messages"][1]["content"], "Test alpha")
+        self.assertEqual(calls[1]["top_p"], 0.7)
+        self.assertEqual(calls[2]["seed"], 0)
+        self.assertEqual(calls[3]["max_tokens"], 50)
+        self.assertEqual(calls[2]["messages"][0]["content"], "Check it")
+        self.assertIn("plan", calls[2]["messages"][1]["content"])
+        self.assertIn("review", calls[3]["messages"][1]["content"])
+        for c in calls[1:4]:
+            self.assertNotIn("tools", c)
+            self.assertFalse(c["stream"])
+        for part in ("Test alpha", "plan", "review", "decision"):
+            self.assertIn(part, self.body["messages"][-1]["content"])
+        self.assertEqual(self.body["temperature"], 0.8)
+        self.assertNotIn("seed", self.body)
+        self.assertIn("tools", self.body)
+
+    async def test_layers_only_explicit_auto_user_text(self):
+        self.images["enabled"] = False
+        self.auto.update(
+            enabled=False,
+            layers=[dict(name="Plan", model_id="small", system_prompt="Plan it")],
+        )
+        for model in ("big", "gateway", None):
+            await self.post("hello", model=model)
+        await self.post(
+            "",
+            model="auto",
+            messages=[dict(role="tool", tool_call_id="abc", content="output")],
+        )
+        self.assertEqual(self.infer.await_count, 4)
+        await self.post(
+            "",
+            model="auto",
+            messages=[
+                dict(role="system", content="private"),
+                dict(
+                    role="user",
+                    content=[
+                        dict(type="text", text="hi"),
+                        dict(type="file", file={"file_id": "x"}),
+                    ],
+                ),
+            ],
+        )
+        self.assertEqual(self.infer.await_count, 6)
+        layer = self.infer.await_args_list[-2].args[1]
+        self.assertEqual(layer["messages"][1]["content"], "hi")
+        self.assertNotIn("private", str(layer))
+        self.assertEqual(self.body["messages"][-1]["content"][1]["type"], "file")
+
+    async def test_layer_failure_policy(self):
+        self.images["enabled"] = False
+        self.auto["layers"] = [
+            dict(name="Plan", model_id="small", system_prompt="Plan it")
+        ]
+        self.infer.side_effect = [
+            answer("", tool_calls=[call(prompt="x")]),
+            answer("ok"),
+            TimeoutError(),
+        ]
+        self.assertEqual((await self.post("hi", model="auto")).status_code, 200)
+        self.assertEqual(self.body["messages"][-1]["content"], "hi")
+        self.paint.assert_not_awaited()
+        self.auto["fallback_to_original"] = False
+        self.assertEqual((await self.post("hi", model="auto")).status_code, 502)
+        self.assertEqual(self.infer.await_count, 3)
+
     async def test_auto(self):
         self.images["enabled"] = False
         self.infer.side_effect = [answer("Test alpha"), answer("ok")]

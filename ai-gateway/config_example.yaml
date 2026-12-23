@@ -21,6 +21,16 @@ auto_compact:
   enabled: true
   compaction_model_id: classifier
   execution_model_id: chat
+  # Only explicit model "auto" runs these 0–3 layers, even if compaction skips.
+  # Switching model IDs can drastically increase latency. Replace [] to enable.
+  layers: []
+  #   - name: Planner
+  #     model_id: chat
+  #     system_prompt: "Propose a short plan that preserves all user constraints."
+  #     temperature: 0.2
+  #     max_tokens: 1024
+  #     timeout_seconds: 120
+  #     top_p: 0.9
   min_prompt_tokens: 2048
   min_reduction_percent: 20
   policy: adaptive  # adaptive, when_loaded or always

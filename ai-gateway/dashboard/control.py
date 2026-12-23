@@ -106,9 +106,10 @@ class Control:
         if (
             params.execution_model_id not in names
             or params.compaction_model_id not in names
+            or any(layer.model_id not in names for layer in params.layers)
         ):
             raise ValueError("Select registered text models.")
-        values = params.model_dump()
+        values = params.model_dump(exclude_none=True)
         data = document(self.manager)
         data["auto_compact"] = values
         save(self.manager, data)
@@ -203,6 +204,9 @@ class Control:
             for field in fields:
                 if data.get(section, {}).get(field) == name:
                     yield data[section], field
+        for layer in data.get("auto_compact", {}).get("layers", []):
+            if layer["model_id"] == name:
+                yield layer, "model_id"
         for route in data.get("routes", {}).values():
             if route.get("model") == name:
                 yield route, "model"
@@ -440,6 +444,8 @@ class Control:
                 owner = next(
                     (key for key, value in data.items() if value is section), None
                 )
+                if field == "model_id":
+                    owner = f"auto_compact.layers[{section['name']}]"
                 if owner is None:
                     alias = next(
                         (key for key, value in routes.items() if value is section), None

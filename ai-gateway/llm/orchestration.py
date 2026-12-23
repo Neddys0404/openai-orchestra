@@ -226,7 +226,9 @@ class Chat:
                 observe(self.manager.states.get(name, {}), "prefill_tps", rate)
         return reply
 
-    async def internal(self, name, instruction, text, temperature, *, compact=False):
+    async def internal(
+        self, name, instruction, text, temperature, *, compact=False, **sampling
+    ):
         reply = await self.infer(
             name,
             {
@@ -234,6 +236,7 @@ class Chat:
                     {"role": "system", "content": instruction},
                     {"role": "user", "content": text},
                 ],
+                **sampling,
                 "temperature": temperature,
                 "n": 1,
             },
@@ -244,6 +247,7 @@ class Chat:
         if (
             choice.get("finish_reason") not in (None, "stop")
             or msg.get("tool_calls")
+            or msg.get("function_call")
             or msg.get("refusal")
         ):
             raise ValueError("Invalid internal response")
@@ -331,6 +335,43 @@ class Chat:
                     f"Auto Compact completed tokens={before}->{after} saved={before - after} reduction={100 * (before - after) / max(1, before):.2f}% load={self.load_seconds:.3f}s inference={inference:.3f}s duration={now - started:.3f}s selected={'compacted' if accepted else 'original'} fallback={reason}"
                 )
 
+    async def run_layers(self):
+        # Only the current text goes to intermediate models. Keep their output
+        # at user level and out of persisted history and subsequent tool turns.
+        request = "\n".join(message_text(self.last))
+        advice = ""
+        for index, layer in enumerate(self.auto.layers, 1):
+            started = time.monotonic()
+            label = f"Auto layer {index} name={layer.name!r} model={layer.model_id}"
+            sampling = layer.model_dump(
+                exclude={"name", "model_id", "system_prompt", "timeout_seconds"},
+                exclude_none=True,
+            )
+            try:
+                result = await asyncio.wait_for(
+                    self.internal(
+                        layer.model_id,
+                        layer.system_prompt,
+                        request + advice,
+                        **sampling,
+                    ),
+                    layer.timeout_seconds,
+                )
+                if not result:
+                    raise ValueError("Empty layer response")
+            except Exception as exc:
+                event(f"{label} failed error={type(exc).__name__}")
+                if not self.auto.fallback_to_original:
+                    raise HTTPException(502, f"Auto layer {index} failed.") from exc
+                continue
+            advice += f"\n\n[Optional advice from layer {index}. Prioritize the user request.]\n{result}"
+            event(f"{label} completed duration={time.monotonic() - started:.3f}s")
+        if advice:
+            if isinstance(self.parts, list):
+                self.parts.append({"type": "text", "text": advice})
+            else:
+                self.last["content"] += advice
+
     async def prepare(self):
         p = self.payload
         if self.dedicated:
@@ -338,9 +379,11 @@ class Chat:
                 raise HTTPException(400, "Image model requires a user description.")
             return
         self.check(self.name)
-        p["model"] = self.name
         if self.alias:
             await self.compact()
+            if p.get("model") == "auto" and self.auto.layers and self.text.strip():
+                await self.run_layers()
+        p["model"] = self.name
         defaults = self.manager.registry.get(self.name).defaults
         for field in (
             "tools",

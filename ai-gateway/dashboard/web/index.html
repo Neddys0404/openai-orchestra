@@ -233,8 +233,41 @@
                 <label>Temperature<input type="number" min="0" max="2" step="any" name="temperature" required /></label>
                 <label>Compaction timeout (s)<input type="number" min="0.01" step="any" name="timeout_seconds" required /></label>
                 <label class="check">Debug logging<input type="checkbox" name="debug_logging" /></label>
-                <label class="check wide">Fallback to original prompt<input type="checkbox" name="fallback_to_original" /></label>
+                <label class="check wide">Fallback to original prompt and skip failed layers<input type="checkbox" name="fallback_to_original" /></label>
               </div>
+              <h3>Reasoning layers</h3>
+              <p>Only requests using <code>auto</code> run these layers. Each receives the latest user text and earlier advice, even if compaction is skipped. The execution model gives the final answer. Saving fewer layers removes the last ones.</p>
+              <div class="fields">
+                <label>Number of layers<select id="layerCount"><option>0</option><option>1</option><option>2</option><option>3</option></select></label>
+              </div>
+              <p id="layerWarning" role="status" hidden>Switching model IDs between the compactor, layers and execution model can drastically increase latency. Reuse the same model where possible.</p>
+              <div id="reasoningLayers"></div>
+              <template id="layerTemplate">
+                <fieldset>
+                  <details>
+                    <summary><span class="settingTitle"><strong></strong><span></span></span></summary>
+                    <div class="fields">
+                      <label>Layer name<input name="name" maxlength="64" required /></label>
+                      <label>Model ID<select name="model_id" required></select></label>
+                      <label>System prompt<textarea name="system_prompt" rows="4" required placeholder="Identify the key constraints and suggest a plan."></textarea></label>
+                      <label>Temperature<input name="temperature" type="number" min="0" max="2" step="any" value="0.2" required /></label>
+                      <label>Maximum output tokens<input name="max_tokens" type="number" min="1" value="1024" required /></label>
+                      <label>Timeout (s)<input name="timeout_seconds" type="number" min="0.01" max="86400" step="any" value="120" required /></label>
+                    </div>
+                    <details>
+                      <summary>Advanced parameters</summary>
+                      <p>Leave blank to use model defaults. Check backend support before setting these values.</p>
+                      <div class="fields">
+                        <label>Top P<input name="top_p" type="number" min="0.000001" max="1" step="any" /></label>
+                        <label>Top K<input name="top_k" type="number" min="0" /></label>
+                        <label>Frequency penalty<input name="frequency_penalty" type="number" min="-2" max="2" step="any" /></label>
+                        <label>Presence penalty<input name="presence_penalty" type="number" min="-2" max="2" step="any" /></label>
+                        <label>Seed<input name="seed" type="number" /></label>
+                      </div>
+                    </details>
+                  </details>
+                </fieldset>
+              </template>
               <div class="flex actions"><button class="primary">Save Auto Compact settings</button></div>
             </form>
           </details>

@@ -22,7 +22,25 @@ class Options(BaseModel):
     debug_logging: bool = False
 
 
+class ReasoningLayer(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid", allow_inf_nan=False, str_strip_whitespace=True
+    )
+    name: str = Field(min_length=1, max_length=64)
+    model_id: str = Field(min_length=1)
+    system_prompt: str = Field(min_length=1)
+    temperature: float = Field(0.2, ge=0, le=2)
+    max_tokens: int = Field(1024, ge=1)
+    timeout_seconds: float = Field(120, gt=0, le=86400)
+    top_p: float | None = Field(None, gt=0, le=1)
+    top_k: int | None = Field(None, ge=0)
+    frequency_penalty: float | None = Field(None, ge=-2, le=2)
+    presence_penalty: float | None = Field(None, ge=-2, le=2)
+    seed: int | None = None
+
+
 class AutoCompact(Options):
+    layers: list[ReasoningLayer] = Field(default_factory=list, max_length=3)
     enabled: bool = True
     compaction_model_id: str
     execution_model_id: str

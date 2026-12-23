@@ -492,23 +492,54 @@ function settingStatus(id, enabled) {
 }
 function compactSummary() {
   const cfg = data.auto_compact;
-  settingStatus("compactStatus", cfg.enabled);
-  $("compactRoute").textContent = cfg.enabled
-    ? cfg.compaction_model_id + " → " + cfg.execution_model_id
-    : "Execution model · " + cfg.execution_model_id;
+  settingStatus("compactStatus", cfg.enabled || cfg.layers.length);
+  if (!cfg.enabled && cfg.layers.length) $("compactStatus").textContent = "Layers only";
+  const route = cfg.enabled ? [cfg.compaction_model_id] : [];
+  for (const layer of cfg.layers) route.push(layer.name + " (" + layer.model_id + ")");
+  $("compactRoute").textContent = [...route, cfg.execution_model_id].join(" → ");
+}
+function syncLayers() {
+  const fields = $("compact").elements;
+  const ids = new Set([fields.compaction_model_id.value, fields.execution_model_id.value]);
+  const count = Number($("layerCount").value);
+  all("#reasoningLayers fieldset").forEach((row, i) => {
+    const details = row.querySelector("details");
+    if (row.hidden && i < count) details.open = true;
+    row.hidden = row.disabled = i >= count;
+    if (row.hidden) return;
+    const model = row.elements.model_id.value;
+    ids.add(model);
+    row.querySelector("strong").textContent = (i + 1) + " · " + row.elements.namedItem("name").value;
+    row.querySelector(".settingTitle span").textContent = model;
+  });
+  $("layerWarning").hidden = !count || ids.size < 2;
+}
+$("compact").addEventListener("input", syncLayers);
+function fillLayers(options) {
+  const layers = data.auto_compact.layers;
+  $("layerCount").value = layers.length;
+  $("reasoningLayers").replaceChildren();
+  for (let i = 0; i < 3; i++) {
+    const row = $("layerTemplate").content.firstElementChild.cloneNode(true);
+    row.elements.model_id.replaceChildren(...options());
+    const values = layers[i] || {name: "Layer " + (i + 1), model_id: data.auto_compact.execution_model_id};
+    for (const [key, value] of Object.entries(values)) row.elements.namedItem(key).value = value ?? "";
+    $("reasoningLayers").append(row);
+  }
+  syncLayers();
 }
 function fillSettings() {
   compactSummary();
   $("keySource").textContent = data.key_rotated ? "Rotated" : "Configured";
   fillImageSettings();
   const options = () => data.text_models.map((name) => new Option(name, name));
-  for (const field of $("compact").elements) {
-    if (!field.name) continue;
+  for (const field of $("compact").querySelectorAll(":scope > .fields [name]")) {
     const value = data.auto_compact[field.name];
     if (field.name.endsWith("_model_id")) field.replaceChildren(...options());
     if (field.type === "checkbox") field.checked = value;
     else field.value = value;
   }
+  fillLayers(options);
 }
 function syncImageControls() {
   const fields = $("images").elements;
@@ -542,7 +573,7 @@ function fillImageSettings() {
 function formValues(form) {
   const values = {};
   for (const field of form.elements) {
-    if (!field.name) continue;
+    if (!field.name || (form === $("compact") && field.closest("fieldset"))) continue;
     values[field.name] =
       field.type === "checkbox"
         ? field.checked
@@ -561,7 +592,9 @@ function formValues(form) {
 $("compact").onsubmit = async (event) => {
   event.preventDefault();
   try {
-    await api("auto-compact", "PUT", formValues($("compact")));
+    const values = formValues($("compact"));
+    values.layers = Array.from(all("#reasoningLayers fieldset:enabled"), formValues);
+    await api("auto-compact", "PUT", values);
     await refresh(true);
     compactSummary();
     toast("Saved Auto Compact settings");

@@ -66,7 +66,7 @@ class Message(BaseModel):
 
 class ChatCompletionRequest(BaseModel):
     model_config = ConfigDict(extra="allow")
-    model: Optional[str] = Field(None, description="Explicit model name or 'auto' for Auto Compact Mode.")
+    model: Optional[str] = Field(None, description="Use 'auto' for Auto Compact Mode with optional reasoning layers, or select a model directly.")
     messages: List[Message] = Field(..., min_items=1)
     tools: list[Any] | None = None
     tool_choice: str | dict[str, Any] | None = None

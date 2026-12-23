@@ -373,6 +373,26 @@ class DashboardTests(unittest.IsolatedAsyncioTestCase):
         result = await self.client.put(url, json=params, headers=self.headers)
         self.assertIn(result.status_code, (409, 422))
 
+    async def test_layer_validation_persistence_and_references(self):
+        url = "/api/auto-compact"
+        params = dict(compaction_model_id="chat", execution_model_id="chat")
+        layer = dict(name="Plan", model_id="classifier", system_prompt="Plan", top_k=20)
+        for layers in ([layer] * 4, [dict(layer, model_id="auto")],
+                       [dict(layer, system_prompt=" ")], [dict(layer, temperature=3)]):
+            result = await self.client.put(url, json=dict(params, layers=layers), headers=self.headers)
+            self.assertIn(result.status_code, (409, 422))
+        result = await self.client.put(url, json=dict(params, layers=[layer]), headers=self.headers)
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(self.control.snapshot()["auto_compact"]["layers"][0]["top_k"], 20)
+        result = await self.client.delete("/api/models/classifier/id", headers=self.headers)
+        self.assertIn("auto_compact.layers[Plan]", result.text)
+        result = await self.client.post("/api/models/classifier/rename",
+                                        json={"name": "planner"}, headers=self.headers)
+        self.assertEqual(result.status_code, 200)
+        saved = ModelManager(self.config).config["auto_compact"]["layers"][0]
+        self.assertEqual(saved["model_id"], "planner")
+        self.assertEqual(saved["top_k"], 20)
+
     async def test_rename_classifier_and_references(self):
         params = dict(compaction_model_id="classifier", execution_model_id="chat")
         await self.client.put("/api/auto-compact", json=params, headers=self.headers)
