@@ -39,6 +39,22 @@ from .settings import ImageParameters, ImageSettings
 PROFILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_. -]{0,63}")
 
 
+def singular_model_ids(manager):
+    """Every ID clients can address without auto-mode resolution: registered
+    model IDs plus route names. Reserved built-ins are always included so a
+    client can never shadow them with a plain model."""
+    routes = manager.config.get("routes")
+    if not isinstance(routes, dict):
+        # The live config may not carry routes; the document always does.
+        routes = document(manager).get("routes")
+    return {
+        "auto",
+        "gateway",
+        *manager.registry.names(),
+        *(routes if isinstance(routes, dict) else {}),
+    }
+
+
 def validate_profile_name(name, manager, current=None):
     """Auto-mode names are client-facing. Keep them distinct from models and routes."""
     if not isinstance(name, str) or not PROFILE_NAME.fullmatch(name):
@@ -49,9 +65,14 @@ def validate_profile_name(name, manager, current=None):
         raise ValueError("The profile name cannot be empty or a reserved auto alias.")
     if name in ("auto", "gateway") and current != name:
         raise ValueError("auto and gateway are reserved built-in profiles.")
+    # A singular model ID owns this name: clients would bypass the pipeline.
+    if name in singular_model_ids(manager) and current != name:
+        raise ValueError(
+            '"' + name + '" is already a singular model ID. '
+            "Mode names must differ from every model ID and route name."
+        )
     reserved = {
         *text_models(manager),
-        *manager.config.get("routes", {}),
         *profiles_config(manager),
     }
     if name in reserved and current != name:
@@ -226,6 +247,12 @@ class Control:
             self.events.add("Deleted reasoning profile " + name)
 
     async def set_display_name(self, name, value):
+        # A display name is client-facing too; it must not collide with a model ID.
+        if value and value in singular_model_ids(self.manager):
+            raise ValueError(
+                '"' + value + '" is already a singular model ID. '
+                "Display names must differ from every model ID and route name."
+            )
         if value:
             validate_profile_name(value, self.manager)
         async with self.manager._request_lock:
@@ -347,6 +374,18 @@ class Control:
             if name not in self.original:
                 raise ValueError("Unknown managed model.")
             self.validate_name(new)
+            # Renaming would let the new singular model ID shadow a reasoning
+            # profile (auto modes) or route alias with the same name.
+            if new in profiles_config(self.manager) and new not in LEGACY:
+                raise ValueError(
+                    'An auto mode named "' + new + '" already exists. '
+                    "A singular model ID cannot reuse an auto-mode name."
+                )
+            if new in singular_model_ids(self.manager) and new not in profiles_config(self.manager):
+                raise ValueError(
+                    'A route or model named "' + new + '" already exists. '
+                    "A singular model ID cannot reuse a route name."
+                )
             data = document(m)
             data["models"][new] = data["models"].pop(name)
             for section, field in self.references(data, name):
@@ -586,9 +625,12 @@ class Control:
                         else f"auto_compact.layers[{section['name']}]"
                     )
                 elif owner is None and field in ("compaction_model_id", "execution_model_id"):
+                    # Only flat settings belong to the built-in profile; nested
+                    # sections are named auto modes whose IDs must also block
+                    # a model rename (resolve_model never sees them).
                     profile = next(
-                        (k for k, v in (data.get("auto_compact") or {}).items()
-                         if v is section),
+                        (key for key, value in data.get("auto_compact", {}).items()
+                         if isinstance(value, dict) and value is section),
                         None,
                     )
                     owner = (

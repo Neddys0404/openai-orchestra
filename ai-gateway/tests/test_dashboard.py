@@ -521,6 +521,68 @@ class DashboardTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(result.status_code, 409)
 
+    async def test_auto_mode_name_conflicts_with_singular_model_id(self):
+        # A singular model ID owns the name: creation, renaming and display
+        # names must all refuse it with a clear error.
+        result = await self.client.post(
+            "/api/profiles", json={"name": "chat"}, headers=self.headers
+        )
+        self.assertEqual(result.status_code, 409)
+        self.assertIn("singular model ID", result.json()["detail"])
+        await self.client.post(
+            "/api/profiles", json={"name": "Software Engineer"}, headers=self.headers
+        )
+        # Renaming an existing mode onto a model ID is rejected too.
+        result = await self.client.post(
+            "/api/profiles/Software Engineer/rename",
+            json={"name": "classifier"},
+            headers=self.headers,
+        )
+        self.assertEqual(result.status_code, 409)
+        self.assertIn("singular model ID", result.json()["detail"])
+        # Display names are client-facing as well and cannot collide.
+        result = await self.client.put(
+            "/api/profiles/Software Engineer/display-name",
+            json={"display_name": "chat"},
+            headers=self.headers,
+        )
+        self.assertEqual(result.status_code, 409)
+        self.assertIn("singular model ID", result.json()["detail"])
+        # Non-text models never shadow auto modes: image_gen is an image
+        # runtime ID, so a mode with that name stays creatable.
+        result = await self.client.post(
+            "/api/profiles", json={"name": "image_gen"}, headers=self.headers
+        )
+        self.assertEqual(result.status_code, 201)
+
+    async def test_singular_model_id_cannot_shadow_auto_mode(self):
+        # Renaming a singular model ID onto an existing auto-mode name would
+        # let clients reach the model directly, bypassing the pipeline. The
+        # name is free in the registry, so only the profile guard can stop it.
+        await self.client.post(
+            "/api/profiles", json={"name": "coder"}, headers=self.headers
+        )
+        with patch.object(self.manager, "_listening", return_value=False):
+            result = await self.client.post(
+                "/api/models/classifier/rename",
+                json={"name": "coder"},
+                headers=self.headers,
+            )
+        self.assertEqual(result.status_code, 409)
+        self.assertIn("auto mode", result.json()["detail"])
+        self.assertIn("classifier", self.manager.registry.names())
+
+    async def test_snapshot_profiles_cover_every_auto_mode(self):
+        # The snapshot exposes every auto-mode profile so the dashboard can
+        # filter out any entry that collides with a singular model ID.
+        await self.client.post(
+            "/api/profiles", json={"name": "Software Engineer"}, headers=self.headers
+        )
+        profiles = self.control.snapshot()["profiles"]
+        self.assertIn("auto", profiles)
+        self.assertIn("Software Engineer", profiles)
+        self.assertNotIn("chat", profiles)
+
     async def test_delete_referenced_id_and_unknown_rejected(self):
         await self.client.put("/api/auto-compact", headers=self.headers,
             json={"compaction_model_id":"classifier","execution_model_id":"chat"})

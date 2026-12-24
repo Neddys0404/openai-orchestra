@@ -542,9 +542,19 @@ function modeBadge(info) {
   b.textContent = info.built_in ? "built-in" : "custom";
   return b;
 }
+// Singular model IDs (Overview → Add ID) answer directly and never have an
+// auto-mode profile. A card would appear only for a profile the engine already
+// shadowed over such an ID, which is invalid and confusing, so never show it.
+function autoModeNames() {
+  const modes = data.profiles || {};
+  const singular = new Set(data.text_models || []);
+  return Object.keys(modes).filter(
+    (name) => !singular.has(name) && !(modes[name] || {}).error,
+  );
+}
 function renderModes() {
   const modes = data.profiles || {};
-  const names = Object.keys(modes);
+  const names = autoModeNames();
   if (!names.includes(profile)) profile = names[0] || "auto";
   $("modeCount").textContent = names.length + (names.length === 1 ? " mode" : " modes");
   $("modeList").replaceChildren(
@@ -577,7 +587,14 @@ function renderModes() {
       return card;
     }),
   );
-  if (!names.length) $("modeList").append(el("p", "No auto modes configured.", "empty"));
+  if (!names.length)
+    $("modeList").append(
+      el(
+        "p",
+        'No auto modes yet. Create one with "+ New auto mode" — the built-in "auto" appears here as soon as it has settings to edit.',
+        "empty",
+      ),
+    );
 }
 function pipelineStages(info) {
   const stages = [];
@@ -622,6 +639,12 @@ async function selectMode(name) {
 async function fillReasoning() {
   renderModes();
   renderPipeline();
+  if (profile === "auto" && !autoModeNames().includes("auto")) {
+    // The built-in profile is only editable once it carries settings.
+    $("profileCard").hidden = true;
+    return;
+  }
+  $("profileCard").hidden = false;
   await fillModeEditor();
 }
 async function fillModeEditor() {
@@ -704,6 +727,32 @@ function formValues(form) {
   return values;
 }
 let modeDialogFrom = "";
+// Client-side check so conflicts surface immediately; the server re-validates
+// every create/rename/display-name write with the same rules.
+function modeNameConflict(name, prior) {
+  if (!name || name === prior) return "";
+  if (name in (data.profiles || {}))
+    return 'An auto mode named "' + name + '" already exists.';
+  if ((data.text_models || []).includes(name))
+    return (
+      '"' +
+      name +
+      '" is already a singular model ID. Mode names must differ from every model ID and route name.'
+    );
+  if (name === "auto" || name === "gateway")
+    return "auto and gateway are reserved built-in names.";
+  if (!/^[A-Za-z0-9][A-Za-z0-9_. -]{0,63}$/.test(name))
+    return "Use 1-64 letters, digits, spaces, dots, underscores or hyphens.";
+  if (name !== name.trim()) return "The mode name cannot start or end with a space.";
+  return "";
+}
+function validateModeDialog() {
+  const name = $("modeName").value.trim();
+  const error = modeNameConflict(name, modeDialogFrom);
+  $("modeDialogError").textContent = error;
+  $("modeSubmit").disabled = !!error;
+  return !error;
+}
 function openModeDialog(prior) {
   modeDialogFrom = prior;
   $("modeDialogTitle").textContent = prior ? "Rename auto mode" : "New auto mode";
@@ -714,9 +763,12 @@ function openModeDialog(prior) {
   $("modeName").value = prior || "";
   $("modeDisplay").value = prior ? ((data.profiles || {})[prior] || {}).display_name || "" : "";
   $("modeDialogError").textContent = "";
+  $("modeSubmit").disabled = false;
   $("modeDialog").showModal();
   $("modeName").focus();
 }
+$("modeName").addEventListener("input", validateModeDialog);
+$("modeName").addEventListener("change", validateModeDialog);
 $("newProfile").onclick = () => openModeDialog("");
 $("renameProfile").onclick = () => {
   if (profile === "auto" && !confirm(
@@ -728,9 +780,10 @@ $("renameProfile").onclick = () => {
 $("modeDismiss").onclick = () => $("modeDialog").close();
 $("modeForm").onsubmit = async (e) => {
   e.preventDefault();
+  if (!validateModeDialog()) return;
   const name = $("modeName").value.trim();
   const display = $("modeDisplay").value.trim();
-  e.submitter.disabled = true;
+  e.submitter.disabled = false;
   try {
     if (modeDialogFrom) {
       await api("profiles/" + encodeURIComponent(modeDialogFrom) + "/rename", "POST", { name });
@@ -791,9 +844,14 @@ $("compact").onsubmit = async (event) => {
     await api("auto-compact" + query, "PUT", values);
     const current = ((data.profiles || {})[profile] || {}).display_name || "";
     if ((display || "") !== current) {
-      await api("profiles/" + encodeURIComponent(profile || "auto") + "/display-name", "PUT", {
-        display_name: display || null,
-      });
+      try {
+        await api("profiles/" + encodeURIComponent(profile || "auto") + "/display-name", "PUT", {
+          display_name: display || null,
+        });
+      } catch (error) {
+        // Settings saved; only the display name was rejected (e.g. it matches a model ID).
+        toast("Settings saved, but display name rejected: " + error.message);
+      }
     }
     await refresh(true);
     await selectMode(profile);
