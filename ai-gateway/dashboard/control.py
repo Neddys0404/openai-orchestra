@@ -186,12 +186,25 @@ class Control:
         async with self.manager._request_lock:
             data = document(self.manager)
             section = data.get("auto_compact")
-            if not isinstance(section, dict) or name not in section:
+            section = section if isinstance(section, dict) else {}
+            if name in section:
+                if new in section and new not in LEGACY:
+                    raise ValueError("Profile already exists.")
+                moved = section.pop(name)
+                section[new] = moved
+            elif name in LEGACY:
+                # Renaming the built-in auto profile moves its flat settings into
+                # a named section. The reserved IDs fall back to engine defaults.
+                if name != "auto" or new in section:
+                    raise ValueError("Unknown profile.")
+                flat = {k: v for k, v in section.items() if not isinstance(v, dict)}
+                if not flat:
+                    raise ValueError("The default profile has no settings to rename.")
+                section[new] = flat
+                for key in flat:
+                    section.pop(key, None)
+            else:
                 raise ValueError("Unknown profile.")
-            if new in section and new not in LEGACY:
-                raise ValueError("Profile already exists.")
-            moved = section.pop(name)
-            section[new] = moved
             state = data.setdefault("dashboard_state", {})
             names = state.get("display_names")
             if isinstance(names, dict) and name in names:
@@ -723,7 +736,13 @@ class Control:
                     custom=profile in self.profile_saved,
                     built_in=profile in LEGACY,
                     layers=len(config.layers),
+                    enabled=config.enabled,
+                    compaction_model_id=config.compaction_model_id,
                     execution_model_id=config.execution_model_id,
+                    layers_detail=[
+                        {"name": layer.name, "model_id": layer.model_id}
+                        for layer in config.layers
+                    ],
                 )
             except Exception:
                 # One invalid profile must not break the whole dashboard state.
@@ -732,7 +751,10 @@ class Control:
                     custom=profile in self.profile_saved,
                     built_in=profile in LEGACY,
                     layers=0,
+                    enabled=None,
+                    compaction_model_id=None,
                     execution_model_id=None,
+                    layers_detail=[],
                     error="Invalid profile settings",
                 )
             profiles[profile] = entry

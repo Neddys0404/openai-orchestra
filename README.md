@@ -332,15 +332,15 @@ Try the three-layer [balanced](reasoning-presets/balanced.yaml), [quality](reaso
 
 All layers run before execution. For a separate check of a completed answer, use the [manual verification prompt](reasoning-presets/verify-answer.txt) in a fresh chat with the request, response and supporting evidence.
 
-### Multiple reasoning profiles
+### Multiple auto modes (reasoning profiles)
 
-Different roles benefit from different reasoning steps. Instead of one `auto` mode, you can define any number of **named reasoning profiles**, each with its own compaction settings, execution model and reasoning layers. Clients select a profile by sending its name as the chat model ID:
+Different roles benefit from different reasoning steps. Instead of one `auto` mode, you can define any number of **auto modes** (reasoning profiles), each with its own name, compaction settings, execution model and reasoning layers. Singular model IDs stay explicit: they answer directly with no compaction and no layers. Clients select an auto mode by sending its name as the chat model ID:
 
 ```json
 {"model": "Software Engineer", "messages": [{"role": "user", "content": "Refactor this module"}]}
 ```
 
-Manage profiles on the dashboard **Reasoning** page: create, rename, delete and edit each profile's layers. A profile can also carry a friendly display name (for example `auto` can be displayed as `General Advisor`) without changing the ID clients send. Built-in `auto` and `gateway` keep their reserved IDs.
+Manage modes on the dashboard **Reasoning** page: the mode cards show each pipeline at a glance (compaction → layers → execution), and selecting one opens its editor. Create new modes, rename them (the built-in `auto` can be renamed too — its settings move to the new name and `auto` falls back to engine defaults), set a friendly display name, or delete them. Renaming a mode changes the ID clients must send.
 
 In `config.yaml`, named profiles are nested sections inside `auto_compact`. The flat top-level keys remain the default `auto` profile, so existing configurations keep working unchanged:
 

@@ -215,50 +215,65 @@
           </div>
         </section>
         <section id="reasoning" hidden>
-          <div class="columns">
-            <article class="card">
-              <div class="flex">
-                <h2>Reasoning profiles</h2>
-                <button class="text" id="newProfile"><i data-icon="plus"></i>Add profile</button>
-              </div>
-              <p>Select a profile to edit its Auto Compact settings and reasoning layers. Clients pick a profile by sending its name as the chat model ID, for example <code>"model": "auto"</code> or <code>"model": "Software Engineer"</code>. Each profile can use different models and reasoning steps.</p>
-              <div id="profileList"></div>
-              <div class="flex slotbar">
-                <label class="row">
-                  Edit profile
-                  <select id="profileSelect"></select>
-                </label>
-                <button class="text" id="renameProfile">Rename</button>
-                <button class="text" id="deleteProfile">Delete</button>
-              </div>
-              <p id="profileHint"></p>
-            </article>
-          </div>
+          <article class="card">
+            <div class="flex">
+              <h2>Auto modes</h2>
+              <span class="pill" id="modeCount"></span>
+            </div>
+            <p>
+              An <strong>auto mode</strong> is a complete reasoning pipeline clients select with one model ID.
+              Every request to a mode runs: <strong>compaction</strong> (optional, rewrites the prompt to save tokens)
+              → <strong>reasoning layers</strong> (0–16 advisor steps, each adding advice for the next)
+              → <strong>execution</strong> (the model that gives the final answer).
+              Singular <strong>model IDs</strong> such as <code>coder</code> skip all of this and answer directly —
+              manage those on the Overview page.
+            </p>
+            <div id="modeList" class="modelist" role="listbox" aria-label="Auto modes"></div>
+            <div class="flex actions">
+              <button class="primary" id="newProfile"><i data-icon="plus"></i>New auto mode</button>
+            </div>
+          </article>
+          <article class="card" id="pipelineCard">
+            <div class="flex">
+              <h2 id="pipelineTitle">Pipeline</h2>
+              <span class="pill" id="pipelineBadge"></span>
+            </div>
+            <div id="pipeline" class="pipeline"></div>
+            <p id="modeHint" class="hint"></p>
+          </article>
           <details class="card" open id="profileCard">
             <summary>
               <i data-icon="layers"></i>
-              <span class="settingTitle"><strong id="profileTitle">Auto Compact Mode</strong><span id="compactRoute"></span></span>
+              <span class="settingTitle"><strong id="profileTitle">Edit auto mode</strong><span id="compactRoute"></span></span>
+              <span class="flex">
+                <button type="button" class="text" id="renameProfile">Rename</button>
+                <button type="button" class="text danger" id="deleteProfile">Delete</button>
+              </span>
               <span class="pill" id="compactStatus"></span>
             </summary>
-            <p>Auto always uses the execution model. Set the minimum input to 0 to disable the token threshold. Adaptive skips compaction when its estimated cost exceeds the savings.</p>
             <form id="compact">
               <div class="fields">
-                <label>Profile display name<input name="display" maxlength="64" placeholder="Shown in logs and client pickers" /></label>
-                <label class="check wide">Auto Compact Mode<input type="checkbox" name="enabled" /></label>
-                <label class="check wide">Describe attached images for auto (requires vision on the compactor, sends images to that model even when text compaction skips)<input type="checkbox" name="image_to_text" /></label>
-                <label>Compactor Model<select name="compaction_model_id" required></select></label>
+                <label>Mode name (client model ID)<input name="modeid" maxlength="64" readonly aria-readonly="true" /></label>
+                <label>Display name<input name="display" maxlength="64" placeholder="Shown in logs and dashboards" /></label>
+                <label class="check wide">Enable Auto Compact (rewrite the prompt before execution)<input type="checkbox" name="enabled" /></label>
+                <label class="check wide">Describe attached images (requires vision on the compactor; sends images to that model even when text compaction skips)<input type="checkbox" name="image_to_text" /></label>
+                <label>Compactor model<select name="compaction_model_id" required></select></label>
                 <label>Execution model<select name="execution_model_id" required></select></label>
                 <label class="wide">Compaction system prompt<textarea name="system_prompt" rows="9" required></textarea></label>
-                <label>Minimum Input Tokens for Compaction<input type="number" min="0" name="min_prompt_tokens" required /></label>
-                <label>Minimum Token Reduction (%)<input type="number" min="0" max="100" step="any" name="min_reduction_percent" required /></label>
-                <label>Compaction Policy<select name="policy"><option value="adaptive">Adaptive</option><option value="when_loaded">When Loaded</option><option value="always">Always</option></select></label>
+                <label>Minimum input tokens for compaction<input type="number" min="0" name="min_prompt_tokens" required /></label>
+                <label>Minimum token reduction (%)<input type="number" min="0" max="100" step="any" name="min_reduction_percent" required /></label>
+                <label>Compaction policy<select name="policy"><option value="adaptive">Adaptive</option><option value="when_loaded">When Loaded</option><option value="always">Always</option></select></label>
                 <label>Temperature<input type="number" min="0" max="2" step="any" name="temperature" required /></label>
                 <label>Compaction timeout (s)<input type="number" min="0.01" step="any" name="timeout_seconds" required /></label>
                 <label class="check">Debug logging<input type="checkbox" name="debug_logging" /></label>
                 <label class="check wide">Fallback to original prompt and skip failed layers<input type="checkbox" name="fallback_to_original" /></label>
               </div>
               <h3>Reasoning layers</h3>
-              <p>Requests using this profile run these layers in order before the execution model answers. Each layer receives the latest user text and earlier advice, even if compaction is skipped. Saving fewer layers removes the last ones.</p>
+              <p>
+                Layers run in order after the compaction decision, before the execution model answers.
+                Each layer receives the latest user text plus all earlier advice. Saving a smaller count
+                removes the trailing layers.
+              </p>
               <div class="fields">
                 <label>Number of layers<select id="layerCount"></select></label>
               </div>
@@ -290,7 +305,7 @@
                   </details>
                 </fieldset>
               </template>
-              <div class="flex actions"><button class="primary">Save profile settings</button></div>
+              <div class="flex actions"><button class="primary">Save mode settings</button></div>
             </form>
           </details>
           <details class="card">
@@ -448,6 +463,20 @@
         <p id="createError" role="alert"></p>
       </form>
     </dialog>
+    
+    <dialog id="modeDialog">
+      <form id="modeForm">
+        <h2 id="modeDialogTitle">New auto mode</h2>
+        <p id="modeDialogHelp">Clients will select this mode by sending its name as the model ID, for example {"model": "Software Engineer"}.</p>
+        <label>Mode name (client model ID)<input id="modeName" required maxlength="64" pattern="[A-Za-z0-9][A-Za-z0-9_. -]{0,63}" placeholder="e.g. Software Engineer" /></label>
+        <label>Display name (optional)<input id="modeDisplay" maxlength="64" placeholder="e.g. Senior Engineer" /></label>
+        <p id="modeDialogError" role="alert"></p>
+        <div class="flex actions">
+          <button type="button" id="modeDismiss">Cancel</button><button class="primary" id="modeSubmit">Create mode</button>
+        </div>
+      </form>
+    </dialog>
+
     <dialog id="modal">
       <form id="download">
         <div class="flex">

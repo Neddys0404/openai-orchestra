@@ -496,12 +496,14 @@ function settingStatus(id, enabled) {
   $(id).classList.toggle("enabled", !!enabled);
 }
 function compactSummary() {
-  const cfg = data.auto_compact;
-  settingStatus("compactStatus", cfg.enabled || cfg.layers.length);
-  if (!cfg.enabled && cfg.layers.length) $("compactStatus").textContent = "Layers only";
-  const route = cfg.enabled ? [cfg.compaction_model_id] : [];
-  for (const layer of cfg.layers) route.push(layer.name + " (" + layer.model_id + ")");
-  $("compactRoute").textContent = [...route, cfg.execution_model_id].join(" → ");
+  const info = (data.profiles || {})[profile];
+  const on = info ? info.enabled !== false : data.auto_compact.enabled;
+  const layers = info ? info.layers : data.auto_compact.layers.length;
+  settingStatus("compactStatus", on || layers);
+  if (!on && layers) $("compactStatus").textContent = "Layers only";
+  $("compactRoute").textContent = info
+    ? info.display_name + (info.execution_model_id ? " → " + info.execution_model_id : "")
+    : "";
 }
 function syncLayers() {
   const fields = $("compact").elements;
@@ -535,47 +537,98 @@ function fillLayers(options) {
   }
   syncLayers();
 }
-function renderProfiles() {
-  const profiles = data.profiles || {};
-  const names = Object.keys(profiles);
+function modeBadge(info) {
+  const b = el("span", null, "pill" + (info.enabled ? " enabled" : ""));
+  b.textContent = info.built_in ? "built-in" : "custom";
+  return b;
+}
+function renderModes() {
+  const modes = data.profiles || {};
+  const names = Object.keys(modes);
   if (!names.includes(profile)) profile = names[0] || "auto";
-  $("profileSelect").replaceChildren(
+  $("modeCount").textContent = names.length + (names.length === 1 ? " mode" : " modes");
+  $("modeList").replaceChildren(
     ...names.map((name) => {
-      const info = profiles[name];
-      const label = info.display_name + (info.built_in ? "" : " · " + info.layers + " layer" + (info.layers === 1 ? "" : "s"));
-      return new Option(label, name);
+      const info = modes[name];
+      const card = el("div", null, "modecard" + (name === profile ? " selected" : ""));
+      card.setAttribute("role", "option");
+      card.setAttribute("aria-selected", name === profile);
+      card.tabIndex = 0;
+      const head = el("div", null, "flex");
+      head.append(el("b", info.display_name), modeBadge(info));
+      const meta = el("p");
+      meta.textContent = [
+        info.execution_model_id ? "executes: " + info.execution_model_id : "",
+        info.enabled === false ? "compaction off" : "compaction on",
+        info.layers + (info.layers === 1 ? " layer" : " layers"),
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      const id = el("code", null, "modeid");
+      id.textContent = name;
+      card.append(head, meta, id);
+      card.onclick = () => selectMode(name);
+      card.onkeydown = (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          selectMode(name);
+        }
+      };
+      return card;
     }),
   );
-  $("profileSelect").value = profile;
-  $("profileList").replaceChildren(
-    ...names.map((name) => {
-      const info = profiles[name];
-      const row = el("div", null, "file" + (name === profile ? " selected" : ""));
-      row.onclick = () => { profile = name; fillReasoning(); };
-      const body = el("div");
-      body.append(
-        el("b", info.display_name),
-        el("p", [name, info.execution_model_id, info.layers + " layer" + (info.layers === 1 ? "" : "s")].join(" · ")),
-      );
-      const tick = el("span", null, "tick");
-      if (name === profile) tick.append(icon("check"));
-      row.append(icon("brain"), body, tick);
-      return row;
+  if (!names.length) $("modeList").append(el("p", "No auto modes configured.", "empty"));
+}
+function pipelineStages(info) {
+  const stages = [];
+  if (info.enabled !== false)
+    stages.push({ name: "Compaction", model: info.compaction_model_id, kind: "compact" });
+  for (const layer of info.layers_detail || [])
+    stages.push({ name: layer.name, model: layer.model_id, kind: "layer" });
+  stages.push({ name: "Execution", model: info.execution_model_id, kind: "exec" });
+  return stages;
+}
+function renderPipeline() {
+  const info = (data.profiles || {})[profile];
+  $("pipelineTitle").textContent = info ? "Pipeline · " + info.display_name : "Pipeline";
+  $("pipelineBadge").textContent = info ? info.display_name : "";
+  const stages = info ? pipelineStages(info) : [];
+  $("pipeline").replaceChildren(
+    ...stages.flatMap((stage, i) => {
+      const node = el("div", null, "stage " + stage.kind);
+      node.append(el("b", stage.name), el("span", stage.model || "—"));
+      const parts = [node];
+      if (i < stages.length - 1) {
+        const arrow = el("span", null, "stagearrow");
+        arrow.append(icon("arrow"));
+        parts.push(arrow);
+      }
+      return parts;
     }),
   );
-  if (!names.length) $("profileList").append(el("p", "No reasoning profiles configured.", "empty"));
+  if (!stages.length) $("pipeline").append(el("p", "Select an auto mode.", "empty"));
+  $("modeHint").textContent = info
+    ? 'Clients select this mode with "model": "' +
+      profile +
+      '". Singular model IDs (Overview → Add ID) bypass this pipeline entirely.'
+    : "";
+}
+async function selectMode(name) {
+  profile = name;
+  renderModes();
+  renderPipeline();
+  await fillModeEditor();
 }
 async function fillReasoning() {
-  renderProfiles();
-  $("renameProfile").disabled = $("deleteProfile").disabled = busy || !profile;
-  $("deleteProfile").hidden = profile === "auto" || profile === "gateway";
-  $("renameProfile").hidden = profile === "auto" || profile === "gateway";
-  $("profileHint").textContent =
-    profile === "auto" || profile === "gateway"
-      ? "Built-in profiles keep their reserved names. Clients use \"auto\" (or omit the model) to select this profile."
-      : "Clients select this profile by sending \"model\": \"" + profile + "\" to /v1/chat/completions.";
-  $("profileTitle").textContent =
-    profile === "auto" ? "Auto Compact Mode" : "Auto Compact Mode · " + profile;
+  renderModes();
+  renderPipeline();
+  await fillModeEditor();
+}
+async function fillModeEditor() {
+  const info = (data.profiles || {})[profile];
+  $("renameProfile").disabled = $("deleteProfile").disabled = busy || !info;
+  $("deleteProfile").hidden = profile === "gateway";
+  $("profileTitle").textContent = info ? "Edit · " + info.display_name : "Edit auto mode";
   let config = data.auto_compact;
   if (profile !== "auto") {
     try {
@@ -587,9 +640,10 @@ async function fillReasoning() {
   }
   const fields = $("compact").elements;
   const options = () => data.text_models.map((name) => new Option(name, name));
-  fields.display.value = (data.profiles || {})[profile]?.display_name || "";
+  fields.modeid.value = profile;
+  fields.display.value = (info || {}).display_name || "";
   for (const field of fields) {
-    if (!field.name || field.name === "display") continue;
+    if (!field.name || field.name === "display" || field.name === "modeid") continue;
     if (field.name.endsWith("_model_id")) field.replaceChildren(...options());
     if (field.type === "checkbox") field.checked = config[field.name];
     else field.value = config[field.name];
@@ -649,44 +703,78 @@ function formValues(form) {
   }
   return values;
 }
-$("profileSelect").onchange = () => {
-  profile = $("profileSelect").value;
-  fillReasoning();
+let modeDialogFrom = "";
+function openModeDialog(prior) {
+  modeDialogFrom = prior;
+  $("modeDialogTitle").textContent = prior ? "Rename auto mode" : "New auto mode";
+  $("modeSubmit").textContent = prior ? "Rename mode" : "Create mode";
+  $("modeDialogHelp").textContent = prior
+    ? "Clients using the old ID will need to update. The mode name becomes the client model ID."
+    : 'Clients will select this mode by sending its name as the model ID, for example {"model": "Software Engineer"}.';
+  $("modeName").value = prior || "";
+  $("modeDisplay").value = prior ? ((data.profiles || {})[prior] || {}).display_name || "" : "";
+  $("modeDialogError").textContent = "";
+  $("modeDialog").showModal();
+  $("modeName").focus();
+}
+$("newProfile").onclick = () => openModeDialog("");
+$("renameProfile").onclick = () => {
+  if (profile === "auto" && !confirm(
+    'Renaming "auto" changes the model ID clients must send. Existing clients using "auto" will break unless they update. Continue?'
+  ))
+    return;
+  openModeDialog(profile);
 };
-$("newProfile").onclick = async () => {
-  const name = prompt("New reasoning profile name (used as the client model ID):", "");
-  if (!name) return;
+$("modeDismiss").onclick = () => $("modeDialog").close();
+$("modeForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const name = $("modeName").value.trim();
+  const display = $("modeDisplay").value.trim();
+  e.submitter.disabled = true;
   try {
-    await api("profiles", "POST", { name: name.trim() });
-    profile = name.trim();
+    if (modeDialogFrom) {
+      await api("profiles/" + encodeURIComponent(modeDialogFrom) + "/rename", "POST", { name });
+      if (display !== ((data.profiles || {})[modeDialogFrom] || {}).display_name) {
+        await api("profiles/" + encodeURIComponent(name) + "/display-name", "PUT", {
+          display_name: display || null,
+        });
+      }
+      profile = name;
+      toast("Renamed auto mode");
+    } else {
+      await api("profiles", "POST", { name });
+      profile = name;
+      if (display) {
+        await api("profiles/" + encodeURIComponent(name) + "/display-name", "PUT", {
+          display_name: display,
+        });
+      }
+      toast("Created auto mode " + name);
+    }
+    $("modeDialog").close();
     await refresh(true);
-    fillReasoning();
-    toast("Created profile " + name.trim());
-  } catch (e) {
-    toast(e.message);
-  }
-};
-$("renameProfile").onclick = async () => {
-  const name = prompt("Rename profile \"" + profile + "\" to:", profile);
-  if (!name || name === profile) return;
-  try {
-    await api("profiles/" + encodeURIComponent(profile) + "/rename", "POST", { name: name.trim() });
-    profile = name.trim();
-    await refresh(true);
-    fillReasoning();
-    toast("Renamed profile");
-  } catch (e) {
-    toast(e.message);
+    await selectMode(profile);
+  } catch (error) {
+    $("modeDialogError").textContent = error.message;
+  } finally {
+    e.submitter.disabled = false;
   }
 };
 $("deleteProfile").onclick = async () => {
-  if (!confirm("Delete reasoning profile \"" + profile + "\"? Clients using it will fall back to explicit model IDs.")) return;
+  if (
+    !confirm(
+      'Delete auto mode "' +
+        profile +
+        '"? Clients sending this model ID will get an error until they switch modes.',
+    )
+  )
+    return;
   try {
     await api("profiles/" + encodeURIComponent(profile), "DELETE");
     profile = "auto";
     await refresh(true);
-    fillReasoning();
-    toast("Deleted profile");
+    await selectMode(profile);
+    toast("Auto mode deleted");
   } catch (e) {
     toast(e.message);
   }
@@ -697,17 +785,19 @@ $("compact").onsubmit = async (event) => {
     const values = formValues($("compact"));
     const display = values.display;
     delete values.display;
+    delete values.modeid;
     values.layers = Array.from(all("#reasoningLayers fieldset:enabled"), formValues);
     const query = profile && profile !== "auto" ? "?profile=" + encodeURIComponent(profile) : "";
     await api("auto-compact" + query, "PUT", values);
-    if (display !== ((data.profiles || {})[profile] || {}).display_name) {
+    const current = ((data.profiles || {})[profile] || {}).display_name || "";
+    if ((display || "") !== current) {
       await api("profiles/" + encodeURIComponent(profile || "auto") + "/display-name", "PUT", {
         display_name: display || null,
       });
     }
     await refresh(true);
-    fillReasoning();
-    toast("Saved profile settings");
+    await selectMode(profile);
+    toast("Saved " + (((data.profiles || {})[profile] || {}).display_name || profile));
   } catch (error) {
     toast(error.message);
   }

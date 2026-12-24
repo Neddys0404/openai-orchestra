@@ -1033,3 +1033,101 @@ dialog::backdrop {
   cursor: pointer;
 }
 
+
+.modelist {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 10px;
+  margin: 14px 0;
+}
+.modecard {
+  border: 1px solid #e3e3ea;
+  border-radius: 14px;
+  padding: 14px 16px;
+  cursor: pointer;
+  display: grid;
+  gap: 6px;
+  background: #fff;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.modecard:hover {
+  border-color: #d5d5de;
+}
+.modecard.selected {
+  border-color: var(--hot);
+  box-shadow: 0 0 0 1px var(--hot) inset;
+}
+.modecard b {
+  font-size: 15px;
+}
+.modecard p {
+  margin: 0;
+  color: var(--gray);
+  font-size: 12px;
+}
+.modecard .modeid {
+  font-size: 11px;
+  color: var(--gray);
+  background: #f4f4f7;
+  border-radius: 6px;
+  padding: 2px 6px;
+  justify-self: start;
+}
+.modecard .pill {
+  font-size: 10px;
+  padding: 3px 7px;
+}
+.pipeline {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 12px 0;
+}
+.stage {
+  border: 1px solid #e3e3ea;
+  border-radius: 12px;
+  padding: 10px 14px;
+  display: grid;
+  gap: 2px;
+  min-width: 120px;
+}
+.stage b {
+  font-size: 13px;
+}
+.stage span {
+  font-size: 11px;
+  color: var(--gray);
+}
+.stage.compact {
+  background: #fff7ed;
+  border-color: #f3d9b8;
+}
+.stage.layer {
+  background: #eef4ff;
+  border-color: #c9d8f5;
+}
+.stage.exec {
+  background: #eaf9f3;
+  border-color: #b9e4d0;
+}
+.stagearrow {
+  color: var(--gray);
+  display: flex;
+}
+.stagearrow svg {
+  width: 16px;
+  height: 16px;
+}
+#reasoning .hint {
+  color: var(--gray);
+  font-size: 12px;
+}
+button.danger {
+  color: var(--hot);
+}
+#modeForm label {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 12px;
+}
