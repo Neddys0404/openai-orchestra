@@ -548,12 +548,22 @@ class DashboardTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(result.status_code, 409)
         self.assertIn("singular model ID", result.json()["detail"])
-        # Non-text models never shadow auto modes: image_gen is an image
-        # runtime ID, so a mode with that name stays creatable.
+        # Image runtime IDs are dedicated image-generation routes and never
+        # belong in the auto-mode list, so they are refused as mode names too.
+        self.manager.config["image_generation"] = {
+            "enabled": True,
+            "model": "image_gen",
+            "aliases": ["gpt-image-1"],
+        }
         result = await self.client.post(
             "/api/profiles", json={"name": "image_gen"}, headers=self.headers
         )
-        self.assertEqual(result.status_code, 201)
+        self.assertEqual(result.status_code, 409)
+        self.assertIn("image route", result.json()["detail"])
+        result = await self.client.post(
+            "/api/profiles", json={"name": "gpt-image-1"}, headers=self.headers
+        )
+        self.assertEqual(result.status_code, 409)
 
     async def test_singular_model_id_cannot_shadow_auto_mode(self):
         # Renaming a singular model ID onto an existing auto-mode name would

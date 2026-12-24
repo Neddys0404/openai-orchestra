@@ -41,17 +41,25 @@ PROFILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_. -]{0,63}")
 
 def singular_model_ids(manager):
     """Every ID clients can address without auto-mode resolution: registered
-    model IDs plus route names. Reserved built-ins are always included so a
+    model IDs, route names, and the image-generation runtime IDs (which only
+    serve image generation). Reserved built-ins are always included so a
     client can never shadow them with a plain model."""
     routes = manager.config.get("routes")
     if not isinstance(routes, dict):
         # The live config may not carry routes; the document always does.
         routes = document(manager).get("routes")
+    image = manager.config.get("image_generation", {})
+    image_ids = {
+        str(value)
+        for value in (image.get("model"), *(image.get("aliases") or []))
+        if value
+    }
     return {
         "auto",
         "gateway",
         *manager.registry.names(),
         *(routes if isinstance(routes, dict) else {}),
+        *image_ids,
     }
 
 
@@ -68,7 +76,7 @@ def validate_profile_name(name, manager, current=None):
     # A singular model ID owns this name: clients would bypass the pipeline.
     if name in singular_model_ids(manager) and current != name:
         raise ValueError(
-            '"' + name + '" is already a singular model ID. '
+            '"' + name + '" is already a singular model ID or image route. '
             "Mode names must differ from every model ID and route name."
         )
     reserved = {
@@ -769,6 +777,14 @@ class Control:
             for name in self.original
         }
         names = display_names(self.manager)
+        image = self.manager.config.get("image_generation", {})
+        # Image runtime IDs (model + aliases) are dedicated image-generation
+        # routes; they must never appear as auto modes in the dashboard.
+        image_ids = {
+            str(value)
+            for value in (image.get("model"), *(image.get("aliases") or []))
+            if value
+        }
         profiles = {}
         for profile in profiles_config(self.manager):
             try:
@@ -807,6 +823,7 @@ class Control:
             auto_compact=settings(self.manager)[0].model_dump(),
             profiles=profiles,
             text_models=text_models(self.manager),
+            image_models=sorted(image_ids),
             key_rotated=bool(self.manager.api_digest),
             **(inventory or self.inventory()),
         )

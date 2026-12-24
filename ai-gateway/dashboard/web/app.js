@@ -522,8 +522,10 @@ function syncLayers() {
   $("layerWarning").hidden = !count || ids.size < 2;
 }
 $("compact").addEventListener("input", syncLayers);
-function fillLayers(options) {
-  const layers = data.auto_compact.layers;
+function fillLayers(options, config) {
+  // The editor must show the selected profile's own layers, not the default
+  // profile's; config is the fetched profile settings (or the flat defaults).
+  const layers = (config || data.auto_compact).layers || [];
   const limit = data.max_reasoning_layers;
   $("layerCount").replaceChildren(...Array.from({length: limit + 1}, (_, i) => new Option(i, i)));
   $("layerCount").value = layers.length;
@@ -531,7 +533,7 @@ function fillLayers(options) {
   for (let i = 0; i < limit; i++) {
     const row = $("layerTemplate").content.firstElementChild.cloneNode(true);
     row.elements.model_id.replaceChildren(...options());
-    const values = layers[i] || {name: "Layer " + (i + 1), model_id: data.auto_compact.execution_model_id};
+    const values = layers[i] || {name: "Layer " + (i + 1), model_id: config.execution_model_id};
     for (const [key, value] of Object.entries(values)) row.elements.namedItem(key).value = value ?? "";
     $("reasoningLayers").append(row);
   }
@@ -543,11 +545,13 @@ function modeBadge(info) {
   return b;
 }
 // Singular model IDs (Overview → Add ID) answer directly and never have an
-// auto-mode profile. A card would appear only for a profile the engine already
-// shadowed over such an ID, which is invalid and confusing, so never show it.
+// auto-mode profile. Image-generation routes (image_gen and its aliases) only
+// serve image generation, so they never belong in the pipeline list either.
+// A card would appear only for a profile the engine already shadowed over
+// such an ID, which is invalid and confusing, so never show it.
 function autoModeNames() {
   const modes = data.profiles || {};
-  const singular = new Set(data.text_models || []);
+  const singular = new Set([...(data.text_models || []), ...(data.image_models || [])]);
   return Object.keys(modes).filter(
     (name) => !singular.has(name) && !(modes[name] || {}).error,
   );
@@ -671,7 +675,7 @@ async function fillModeEditor() {
     if (field.type === "checkbox") field.checked = config[field.name];
     else field.value = config[field.name];
   }
-  fillLayers(options);
+  fillLayers(options, config);
   compactSummary();
   fillImageSettings();
 }
@@ -733,11 +737,11 @@ function modeNameConflict(name, prior) {
   if (!name || name === prior) return "";
   if (name in (data.profiles || {}))
     return 'An auto mode named "' + name + '" already exists.';
-  if ((data.text_models || []).includes(name))
+  if ((data.text_models || []).includes(name) || (data.image_models || []).includes(name))
     return (
       '"' +
       name +
-      '" is already a singular model ID. Mode names must differ from every model ID and route name.'
+      '" is already a singular model ID or image route. Mode names must differ from every model ID and route name.'
     );
   if (name === "auto" || name === "gateway")
     return "auto and gateway are reserved built-in names.";

@@ -760,6 +760,12 @@ dialog::backdrop {
   margin: 0;
   padding: 0 24px;
 }
+/* Plain <article> cards have no <summary> to provide the top gap, so they
+   need explicit padding; <details> cards keep their summary-driven spacing. */
+#preferences article.card,
+#reasoning article.card {
+  padding-block: 24px;
+}
 #preferences .card[open],
 #reasoning .card[open] {
   padding-bottom: 24px;
@@ -902,6 +908,11 @@ dialog::backdrop {
   gap: 18px;
   margin-top: 18px;
 }
+/* The action row sits flush against the card's bottom edge; restore the
+   same breathing room the top of the card has. */
+#reasoning .card > .actions:last-child {
+  margin-bottom: 24px;
+}
 #preferences .primary,
 #reasoning .primary {
   flex: none;
@@ -944,6 +955,9 @@ dialog::backdrop {
   }
   #reasoning .card {
     padding-inline: 16px;
+  }
+  #reasoning article.card {
+    padding-block: 17px;
   }
   #reasoning summary {
     gap: 10px;
