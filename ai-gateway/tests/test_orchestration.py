@@ -1388,6 +1388,35 @@ class NamedProfileTests(unittest.IsolatedAsyncioTestCase):
     def body(self):
         return self.infer.await_args.args[1]
 
+    async def test_profile_selection_with_legacy_routes(self):
+        self.config["routes"] = {"Software Engineer": {"model": "big"}, "image_gen": {"model": "paint"}}
+        self.config["auto_compact"]["layers"] = [
+            dict(name="Default", model_id="big", system_prompt="Default only")
+        ]
+        ids = [m["id"] for m in (await self.client.get("/v1/models")).json()["data"]]
+        self.assertNotIn("image_gen", ids)
+        for name, expected in [("Software Engineer", ["small", "small", "fast"]),
+                               ("auto", ["big", "big"]), ("fast", ["fast"])]:
+            self.infer.reset_mock()
+            r = await self.post("hi", model=name)
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual([c.args[1]["model"] for c in self.infer.await_args_list], expected)
+            self.assertEqual(r.headers["X-Model-Route"], {"auto": "auto_compact", "fast": "explicit"}.get(name, name))
+
+    async def test_named_stream_uses_selected_profile(self):
+        async def stream(endpoint, body, timeout):
+            self.assertEqual(body["model"], "fast")
+            self.assertIn("Optional advice from layer 2", body["messages"][-1]["content"])
+            yield b"data: [DONE]\n\n"
+
+        with patch.object(openai.client, "stream", stream):
+            response = await self.client.post("/v1/chat/completions", json={
+                "model": "Software Engineer", "stream": True,
+                "messages": [{"role": "user", "content": "hi"}],
+            })
+        self.assertEqual(response.headers["X-Model-Route"], "Software Engineer")
+        self.assertIn("[DONE]", response.text)
+
     async def test_named_profile_runs_its_own_layers(self):
         r = await self.post("design a rate limiter", model="Software Engineer")
         self.assertEqual(r.status_code, 200)

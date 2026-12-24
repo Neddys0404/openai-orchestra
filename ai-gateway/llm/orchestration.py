@@ -25,7 +25,7 @@ from tools.internal import (
     VIEW_GENERATED,
     SMALL_EDITS,
 )
-from managers.router_manager import AUTO, LEGACY, STRUCTURED, profile_config, settings, text_models
+from managers.router_manager import AUTO, STRUCTURED, profile_config, profiles_config, settings, text_models
 
 logger = logging.getLogger("api.openai")
 
@@ -82,14 +82,8 @@ class Chat:
     ):
         self.image_format = image_format
         self.manager, self.client = manager, client
-        self.profile = (
-            payload.get("model")
-            if payload.get("model") not in AUTO
-            and payload.get("model") not in (manager.config.get("routes") or {})
-            and payload.get("model") in (manager.config.get("auto_compact") or {})
-            and payload.get("model") not in LEGACY
-            else None
-        )
+        requested = payload.get("model")
+        self.profile = requested if requested in profiles_config(manager) else None
         self.auto = (
             profile_config(manager, self.profile)
             if self.profile is not None
@@ -125,9 +119,7 @@ class Chat:
             if self.key
             else None
         )
-        self.alias = payload.get("model") in AUTO or (
-            self.profile is not None and self.profile not in LEGACY
-        )
+        self.alias = requested in AUTO or self.profile is not None
         self.name = (
             payload["model"]
             if self.dedicated
@@ -463,13 +455,6 @@ class Chat:
         if self.alias:
             await self.compact()
             if self.profile is not None:
-                # Named profiles run vision and layers; legacy auto/gateway keep
-                # the original behavior of only literal "auto" doing so.
-                if self.auto.image_to_text:
-                    await self.describe_images()
-                if self.auto.layers and self.text.strip():
-                    await self.run_layers()
-            elif p.get("model") == "auto":
                 if self.auto.image_to_text:
                     await self.describe_images()
                 if self.auto.layers and self.text.strip():

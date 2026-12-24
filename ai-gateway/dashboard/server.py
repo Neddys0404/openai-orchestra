@@ -29,6 +29,7 @@ class Rename(BaseModel):
 
 
 class ProfileName(BaseModel):
+    display_name: str | None = Field(None, max_length=64)
     name: str = Field(min_length=1, max_length=64)
 
 
@@ -98,12 +99,12 @@ def create_site(control, key):
 
     @site.post("/api/profiles", status_code=201)
     async def create_profile(request: Request, body: ProfileName):
-        await control.create_profile(body.name)
+        await control.create_profile(body.name, display_name=body.display_name)
         return {"ok": True}
 
     @site.post("/api/profiles/{profile}/rename")
     async def rename_profile(profile: str, body: ProfileName):
-        await control.rename_profile(profile, body.name)
+        await control.rename_profile(profile, body.name, **body.model_dump(exclude={"name"}, exclude_unset=True))
         return {"ok": True}
 
     @site.delete("/api/profiles/{profile}")

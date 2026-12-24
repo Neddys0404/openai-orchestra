@@ -57,6 +57,7 @@ def singular_model_ids(manager):
     return {
         "auto",
         "gateway",
+        "image_gen",
         *manager.registry.names(),
         *(routes if isinstance(routes, dict) else {}),
         *image_ids,
@@ -80,6 +81,7 @@ def validate_profile_name(name, manager, current=None):
             "Mode names must differ from every model ID and route name."
         )
     reserved = {
+        *AutoCompact.model_fields,
         *text_models(manager),
         *profiles_config(manager),
     }
@@ -165,6 +167,17 @@ class Control:
         self.profile_saved = {}
         self.events.add("Dashboard connected to Orchestra")
 
+    def _stage_display(self, data, name, value):
+        if value == name:
+            value = None
+        if value:
+            validate_profile_name(value, self.manager)
+        names = data.setdefault("dashboard_state", {}).setdefault("display_names", {})
+        if value:
+            names[name] = value
+        else:
+            names.pop(name, None)
+
     def update_auto(self, params, profile=None):
         names = text_models(self.manager)
         if (
@@ -175,14 +188,19 @@ class Control:
             raise ValueError("Select registered text models.")
         values = params.model_dump(exclude_none=True)
         data = document(self.manager)
+        if "display_name" in params.model_fields_set:
+            self._stage_display(data, profile or "auto", params.display_name)
+            values.pop("display_name", None)
         section = data.setdefault("auto_compact", {})
         if not isinstance(section, dict):
             section = {}
         if profile in (None, "auto"):
             # Legacy layout: keep the default profile flat at the top level.
-            section.update({k: v for k, v in section.items() if k not in LEGACY})
+            section.pop("display_name", None)
             data["auto_compact"] = {**section, **values}
         else:
+            if profile not in profiles_config(self.manager):
+                raise ValueError("Unknown reasoning profile.")
             section[profile] = values
             data["auto_compact"] = section
         save(self.manager, data)
@@ -193,30 +211,31 @@ class Control:
             + "settings"
         )
 
-    async def create_profile(self, name, profile=None):
+    async def create_profile(self, name, profile=None, display_name=None):
         """Clone the default profile into a new named auto-mode profile."""
-        validate_profile_name(name, self.manager)
         profile = profile or "auto"
         async with self.manager._request_lock:
-            if name in profiles_config(self.manager):
-                raise ValueError("Profile already exists.")
+            validate_profile_name(name, self.manager)
             source = profile_config(self.manager, profile)
             data = document(self.manager)
             section = data.setdefault("auto_compact", {})
             if not isinstance(section, dict):
-                section = {}
-            section[name] = source.model_dump(exclude_none=True)
-            section[name]["layers"] = [dict(layer) for layer in section[name].get("layers", [])]
+                raise ValueError("Invalid auto_compact section.")
+            section[name] = source.model_dump(exclude_none=True, exclude={"display_name"})
+            if display_name:
+                self._stage_display(data, name, display_name)
             save(self.manager, data)
             self.events.add("Created reasoning profile " + name)
 
-    async def rename_profile(self, name, new):
-        validate_profile_name(new, self.manager, current=name)
+    async def rename_profile(self, name, new, **changes):
         async with self.manager._request_lock:
+            validate_profile_name(new, self.manager, current=name)
             data = document(self.manager)
             section = data.get("auto_compact")
             section = section if isinstance(section, dict) else {}
-            if name in section:
+            if name == new and name in profiles_config(self.manager):
+                pass
+            elif name in section and name in profiles_config(self.manager):
                 if new in section and new not in LEGACY:
                     raise ValueError("Profile already exists.")
                 moved = section.pop(name)
@@ -238,6 +257,8 @@ class Control:
             names = state.get("display_names")
             if isinstance(names, dict) and name in names:
                 names[new] = names.pop(name)
+            if "display_name" in changes:
+                self._stage_display(data, new, changes["display_name"])
             save(self.manager, data)
             self.events.add(f"Renamed reasoning profile {name} to {new}")
 
@@ -245,7 +266,7 @@ class Control:
         async with self.manager._request_lock:
             data = document(self.manager)
             section = data.get("auto_compact")
-            if not isinstance(section, dict) or name not in section:
+            if name in LEGACY or name not in profiles_config(self.manager):
                 raise ValueError("Unknown profile.")
             section.pop(name)
             state = data.setdefault("dashboard_state", {})
@@ -255,26 +276,11 @@ class Control:
             self.events.add("Deleted reasoning profile " + name)
 
     async def set_display_name(self, name, value):
-        # A display name is client-facing too; it must not collide with a model ID.
-        if value and value in singular_model_ids(self.manager):
-            raise ValueError(
-                '"' + value + '" is already a singular model ID. '
-                "Display names must differ from every model ID and route name."
-            )
-        if value:
-            validate_profile_name(value, self.manager)
         async with self.manager._request_lock:
             data = document(self.manager)
-            if name not in LEGACY and name not in profiles_config(self.manager):
+            if name not in profiles_config(self.manager):
                 raise ValueError("Unknown profile.")
-            state = data.setdefault("dashboard_state", {})
-            names = state.get("display_names")
-            if not isinstance(names, dict):
-                names = state["display_names"] = {}
-            if value:
-                names[name] = value
-            else:
-                names.pop(name, None)
+            self._stage_display(data, name, value)
             save(self.manager, data)
             self.events.add(
                 ("Set display name for " if value else "Cleared display name for ") + name
@@ -369,9 +375,15 @@ class Control:
             for field in fields:
                 if data.get(section, {}).get(field) == name:
                     yield data[section], field
-        for layer in data.get("auto_compact", {}).get("layers", []):
-            if layer["model_id"] == name:
-                yield layer, "model_id"
+        base = data.get("auto_compact", {})
+        for config in [base, *(v for v in base.values() if isinstance(v, dict))]:
+            if config is not base:
+                for field in ("compaction_model_id", "execution_model_id"):
+                    if config.get(field) == name:
+                        yield config, field
+            for layer in config.get("layers", []):
+                if layer["model_id"] == name:
+                    yield layer, "model_id"
         for route in data.get("routes", {}).values():
             if route.get("model") == name:
                 yield route, "model"
@@ -791,7 +803,7 @@ class Control:
             # image generation. If a profile shares its name the engine would
             # route clients to the image runtime, so never show it as an
             # editable auto mode (creation of such names is blocked too).
-            if profile not in LEGACY and profile in image_ids:
+            if profile not in LEGACY and (profile in image_ids or profile == "image_gen"):
                 continue
             try:
                 config = profile_config(self.manager, profile)

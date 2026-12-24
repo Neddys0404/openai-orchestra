@@ -10,10 +10,11 @@ import uuid
 from contextlib import aclosing
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import anyio
 import httpx
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 
 from api.auth import authorize
@@ -313,7 +314,7 @@ async def _buffered_stream(chat, session_id, original):
 
 
 @router.post("/chat/completions")
-async def chat_completions(request: Request):
+async def chat_completions(request: Request, response: Response):
     authorize(request)
     start = time.monotonic()
     try:
@@ -358,19 +359,16 @@ async def chat_completions(request: Request):
         )
         await _connected(request, chat.prepare())
         model_name = chat.name
-        route = (
-            "image_gen"
-            if chat.dedicated
-            else "auto_compact"
-            if chat.alias
-            else "explicit"
-        )
-        logger.info(
-            "Selected %s via %s (%s)",
-            model_name,
-            route,
-            router_manager.resolve_display(payload.get("model")),
-        )
+        if chat.dedicated:
+            route = "image_gen"
+        elif chat.profile and chat.profile != "auto":
+            route = quote(chat.profile, safe=" ._-")
+        else:
+            route = "auto_compact" if chat.alias else "explicit"
+        display = router_manager.resolve_display(payload.get("model"))
+        label = f"{route} ({display})" if display and display != route else route
+        logger.info("Selected %s via %s", model_name, label)
+        response.headers["X-Model-Route"] = route
         if body.stream:
             if chat.dedicated or chat.mode:
                 iterator = _buffered_stream(chat, session_id, original)

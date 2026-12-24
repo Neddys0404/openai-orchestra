@@ -1,6 +1,5 @@
 """Fixed destinations and dashboard-visible orchestration options."""
 
-import re
 from pathlib import Path
 from typing import Literal
 
@@ -85,72 +84,27 @@ def display_names(manager):
 
 
 def profiles_config(manager):
-    """All auto-mode profiles: legacy auto/gateway plus every other configured name."""
-    configured = manager.config.get("auto_compact")
-    configured = configured if isinstance(configured, dict) else {}
-    routes = manager.config.get("routes")
-    routes = routes if isinstance(routes, dict) else {}
-    # Only dict-valued keys are named profiles; flat keys belong to the legacy profile.
-    names = [
-        name
-        for name, value in configured.items()
-        if name not in LEGACY and isinstance(value, dict)
-    ]
-    names.extend(name for name in routes if name not in LEGACY and name not in names)
-    return ["auto", *names]
+    """Only nested auto_compact mappings define named modes."""
+    base = manager.config.get("auto_compact") or {}
+    return ["auto", *(
+        name for name, value in base.items()
+        if isinstance(name, str) and isinstance(value, dict)
+        and name not in LEGACY and name not in AutoCompact.model_fields
+    )]
 
 
 def profile_config(manager, name):
-    """Auto Compact settings for one profile, with per-profile layers merged over defaults."""
-    configured = manager.config.get("auto_compact")
-    base = configured if isinstance(configured, dict) else {}
-    section = base.get(name) if isinstance(base.get(name), dict) else {}
-    if not isinstance(section, dict):
-        section = {}
-    layers = section.get("layers") if isinstance(section.get("layers"), list) else []
-    # Flat settings belong to the default profile only; nested dicts are other
-    # profiles. Unknown flat keys are ignored so one malformed entry cannot
-    # break validation for every other profile.
-    merged = {
-        key: value
-        for key, value in base.items()
-        if key != name
+    if name in LEGACY:
+        return settings(manager)[0]
+    if name not in profiles_config(manager):
+        raise ValueError("Unknown reasoning profile.")
+    values = {
+        key: value for key, value in manager.config["auto_compact"].items()
+        if key in AutoCompact.model_fields and key not in ("layers", "display_name")
         and not isinstance(value, dict)
-        and key in AutoCompact.model_fields
     }
-    merged.update(
-        {
-            key: value
-            for key, value in section.items()
-            if key != "layers" and key in AutoCompact.model_fields
-        }
-    )
-    merged["layers"] = layers
-    if name not in LEGACY and name in base:
-        # Named profiles never inherit the default profile's display name.
-        merged.pop("display_name", None)
-    if name in LEGACY or name not in base:
-        # Apply the same legacy defaults as settings() for the built-in profiles.
-        names = text_models(manager)
-        legacy = manager.config.get("gateway", {}).get("classifier_model")
-        default = (
-            manager.config.get("routes", {}).get("chat", {}).get("model")
-            or next((n for n in names if n != legacy), legacy or "")
-        )
-        merged.setdefault("execution_model_id", default)
-        merged.setdefault("compaction_model_id", legacy or default)
-    try:
-        return AutoCompact(**merged)
-    except Exception:
-        if name in LEGACY:
-            # Built-in profiles must always render; fall back to bare defaults.
-            return AutoCompact(
-                execution_model_id=merged.get("execution_model_id") or "chat",
-                compaction_model_id=merged.get("compaction_model_id") or "chat",
-                layers=layers,
-                display_name=merged.get("display_name"),
-            )
-        raise
+    values.update(manager.config["auto_compact"][name])
+    return AutoCompact(**values)
 
 
 def image_options(section):
@@ -176,7 +130,7 @@ def settings(manager):
     auto = {
         "execution_model_id": default,
         "compaction_model_id": legacy or default,
-        **{k: v for k, v in section.items() if not isinstance(v, dict)},
+        **{k: v for k, v in section.items() if k in AutoCompact.model_fields and not isinstance(v, dict)},
     }
     image = image_options(config.get("image_generation", {}))
     if auto.get("fallback_to_original", True) and not isinstance(
@@ -199,7 +153,7 @@ class RouterManager:
     def resolve_model(self, name):
         if name not in AUTO and self.manager is not None:
             section = self.manager.config.get("auto_compact")
-            if isinstance(section, dict) and name in section and name not in LEGACY:
+            if isinstance(section, dict) and name in profiles_config(self.manager):
                 try:
                     return profile_config(self.manager, name).execution_model_id
                 except Exception:
@@ -216,6 +170,8 @@ class RouterManager:
             return name
         try:
             display = display_names(self.manager)
+            if name not in profiles_config(self.manager):
+                return name
             if name in display:
                 return display[name]
             return profile_config(self.manager, name).display_name or name

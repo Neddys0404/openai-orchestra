@@ -651,15 +651,19 @@ async function fillReasoning() {
   $("profileCard").hidden = false;
   await fillModeEditor();
 }
+let editorVersion = 0;
 async function fillModeEditor() {
+  const version = ++editorVersion;
+  $("compact").hidden = true;
   const info = (data.profiles || {})[profile];
   $("renameProfile").disabled = $("deleteProfile").disabled = busy || !info;
-  $("deleteProfile").hidden = profile === "gateway";
+  $("deleteProfile").hidden = info?.built_in;
   $("profileTitle").textContent = info ? "Edit · " + info.display_name : "Edit auto mode";
   let config = data.auto_compact;
   if (profile !== "auto") {
     try {
       config = await api("profiles/" + encodeURIComponent(profile));
+      if (version !== editorVersion) return;
     } catch (e) {
       toast(e.message);
       return;
@@ -667,10 +671,11 @@ async function fillModeEditor() {
   }
   const fields = $("compact").elements;
   const options = () => data.text_models.map((name) => new Option(name, name));
+  $("compact").hidden = false;
   fields.modeid.value = profile;
   fields.display.value = (info || {}).display_name || "";
   for (const field of fields) {
-    if (!field.name || field.name === "display" || field.name === "modeid") continue;
+    if (field.closest("fieldset") || !field.name || field.name === "display" || field.name === "modeid") continue;
     if (field.name.endsWith("_model_id")) field.replaceChildren(...options());
     if (field.type === "checkbox") field.checked = config[field.name];
     else field.value = config[field.name];
@@ -743,6 +748,7 @@ function modeNameConflict(name, prior) {
       name +
       '" is already a singular model ID or image route. Mode names must differ from every model ID and route name.'
     );
+  if (name === "image_gen") return "This ID is reserved for image generation.";
   if (name === "auto" || name === "gateway")
     return "auto and gateway are reserved built-in names.";
   if (!/^[A-Za-z0-9][A-Za-z0-9_. -]{0,63}$/.test(name))
@@ -787,25 +793,16 @@ $("modeForm").onsubmit = async (e) => {
   if (!validateModeDialog()) return;
   const name = $("modeName").value.trim();
   const display = $("modeDisplay").value.trim();
-  e.submitter.disabled = false;
+  e.submitter.disabled = true;
   try {
     if (modeDialogFrom) {
-      await api("profiles/" + encodeURIComponent(modeDialogFrom) + "/rename", "POST", { name });
-      if (display !== ((data.profiles || {})[modeDialogFrom] || {}).display_name) {
-        await api("profiles/" + encodeURIComponent(name) + "/display-name", "PUT", {
-          display_name: display || null,
-        });
-      }
+      const display_name = display === modeDialogFrom ? null : display || null;
+      await api("profiles/" + encodeURIComponent(modeDialogFrom) + "/rename", "POST", { name, display_name });
       profile = name;
       toast("Renamed auto mode");
     } else {
-      await api("profiles", "POST", { name });
+      await api("profiles", "POST", { name, display_name: display || null });
       profile = name;
-      if (display) {
-        await api("profiles/" + encodeURIComponent(name) + "/display-name", "PUT", {
-          display_name: display,
-        });
-      }
       toast("Created auto mode " + name);
     }
     $("modeDialog").close();
@@ -839,24 +836,14 @@ $("deleteProfile").onclick = async () => {
 $("compact").onsubmit = async (event) => {
   event.preventDefault();
   try {
+    if ($("compact").hidden || $("compact").elements.modeid.value !== profile) return;
     const values = formValues($("compact"));
-    const display = values.display;
+    values.display_name = values.display === profile ? null : values.display;
     delete values.display;
     delete values.modeid;
     values.layers = Array.from(all("#reasoningLayers fieldset:enabled"), formValues);
     const query = profile && profile !== "auto" ? "?profile=" + encodeURIComponent(profile) : "";
     await api("auto-compact" + query, "PUT", values);
-    const current = ((data.profiles || {})[profile] || {}).display_name || "";
-    if ((display || "") !== current) {
-      try {
-        await api("profiles/" + encodeURIComponent(profile || "auto") + "/display-name", "PUT", {
-          display_name: display || null,
-        });
-      } catch (error) {
-        // Settings saved; only the display name was rejected (e.g. it matches a model ID).
-        toast("Settings saved, but display name rejected: " + error.message);
-      }
-    }
     await refresh(true);
     await selectMode(profile);
     toast("Saved " + (((data.profiles || {})[profile] || {}).display_name || profile));

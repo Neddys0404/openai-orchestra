@@ -454,6 +454,38 @@ class DashboardTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("chat", manager.config["dashboard_state"]["originals"])
 
 
+    async def test_profile_clone_and_atomic_creation(self):
+        data = document(self.manager)
+        data["routes"] = {"image_gen": {"model": "paint"}, "chat": {"model": "chat"}}
+        data["auto_compact"] = dict(
+            compaction_model_id="classifier", execution_model_id="chat",
+            layers=[dict(name=str(i), model_id="chat", system_prompt="Plan") for i in range(5)],
+        )
+        save(self.manager, data)
+        snapshot = self.control.snapshot()
+        self.assertEqual(list(snapshot["profiles"]), ["auto"])
+        self.assertEqual(snapshot["profiles"]["auto"]["layers"], 5)
+        before = self.config.read_bytes()
+        for invalid in (dict(name="Dev", display_name="chat"), dict(name="layers")):
+            r = await self.client.post("/api/profiles", json=invalid, headers=self.headers)
+            self.assertEqual(r.status_code, 409)
+            self.assertEqual(self.config.read_bytes(), before)
+            self.assertNotIn("Dev", self.control.snapshot()["profiles"])
+        r = await self.client.post("/api/profiles", json=dict(name="Dev", display_name="Developer"), headers=self.headers)
+        self.assertEqual(r.status_code, 201)
+        self.assertEqual(self.control.snapshot()["profiles"]["Dev"]["display_name"], "Developer")
+        cfg = (await self.client.get("/api/profiles/Dev", headers=self.headers)).json()
+        self.assertEqual(len(cfg["layers"]), 5)
+        cfg.update(layers=[], execution_model_id="remote")
+        r = await self.client.put("/api/auto-compact?profile=Dev", json=cfg, headers=self.headers)
+        self.assertEqual(r.status_code, 200)
+        saved = ModelManager(self.config).config["auto_compact"]
+        self.assertEqual(len(saved["layers"]), 5)
+        self.assertEqual(saved["Dev"]["layers"], [])
+        self.assertEqual(saved["Dev"]["execution_model_id"], "remote")
+        r = await self.client.put("/api/auto-compact?profile=Deleted", json=cfg, headers=self.headers)
+        self.assertEqual(r.status_code, 409)
+
     async def test_reasoning_profile_crud(self):
         # Create a named profile cloned from the default.
         result = await self.client.post(

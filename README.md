@@ -2,7 +2,7 @@
 
 OpenAI Orchestra gives clients one OpenAI-compatible API for local **llama.cpp**, local **Basalt** and **remote** models. Clients can choose a model directly or use Auto Compact Mode with up to 16 optional reasoning layers before a fixed execution model. Orchestra starts managed servers on demand, queues requests and releases GPU resources when switching models or generating images.
 
-[Quick start](#quick-start) · [Dashboard](#model-dashboard) · [Engine selection](#choose-an-engine-in-configyaml) · [Auto Compact](#auto-compact-mode-and-migration) · [Vision compaction](#image-descriptions-for-auto) · [Reasoning layers](#reasoning-layers) · [Reasoning profiles](#multiple-reasoning-profiles) · [Routing](#switch-engines-without-changing-clients) · [Basalt installation](#install-basalt-and-qwen4) · [API](#use-the-api) · [Images](#image-generation) · [Docker](#docker) · [Services](#persistent-services) · [Troubleshooting](#troubleshooting)
+[Quick start](#quick-start) · [Dashboard](#model-dashboard) · [Engine selection](#choose-an-engine-in-configyaml) · [Auto Compact](#auto-compact-mode-and-migration) · [Vision compaction](#image-descriptions-for-auto) · [Reasoning layers](#reasoning-layers) · [Reasoning profiles](#multiple-auto-modes-reasoning-profiles) · [Routing](#switch-engines-without-changing-clients) · [Basalt installation](#install-basalt-and-qwen4) · [API](#use-the-api) · [Images](#image-generation) · [Docker](#docker) · [Services](#persistent-services) · [Troubleshooting](#troubleshooting)
 
 ## Quick start
 
@@ -341,6 +341,10 @@ Different roles benefit from different reasoning steps. Instead of one `auto` mo
 ```
 
 Manage modes on the dashboard **Reasoning** page: the mode cards show each pipeline at a glance (compaction → layers → execution), and selecting one opens its editor. Create new modes, rename them (the built-in `auto` can be renamed too — its settings move to the new name and `auto` falls back to engine defaults), set a friendly display name, or delete them. Renaming a mode changes the ID clients must send.
+
+A new mode starts as a copy of the saved `auto` settings, including its layers. Editing a copy leaves the original unchanged. The dashboard saves the new ID and optional display name together. Ordinary route aliases such as `image_gen` do not create mode cards.
+
+Selecting a card opens its editor. To run that pipeline, send the **mode ID** printed on the card in the client's `model` field. The display name is a label. Check the gateway log or the `X-Model-Route` response header for the selected ID on both streaming and non-streaming chat requests. The built-in default reports `auto_compact` and direct models report `explicit`.
 
 In `config.yaml`, named profiles are nested sections inside `auto_compact`. The flat top-level keys remain the default `auto` profile, so existing configurations keep working unchanged:
 
