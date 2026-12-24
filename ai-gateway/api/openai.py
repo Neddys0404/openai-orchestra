@@ -33,6 +33,7 @@ gateway_config = model_manager.config.get("gateway", {})
 router_manager = RouterManager(
     model_manager.config.get("routes", {}),
     model_manager.registry,
+    model_manager,
 )
 session_directory = Path(gateway_config.get("session_directory", "sessions"))
 if not session_directory.is_absolute():
@@ -364,7 +365,12 @@ async def chat_completions(request: Request):
             if chat.alias
             else "explicit"
         )
-        logger.info("Selected %s via %s", model_name, route)
+        logger.info(
+            "Selected %s via %s (%s)",
+            model_name,
+            route,
+            router_manager.resolve_display(payload.get("model")),
+        )
         if body.stream:
             if chat.dedicated or chat.mode:
                 iterator = _buffered_stream(chat, session_id, original)

@@ -17,6 +17,7 @@ const paths = {
   disk: "M3 14l3-10h12l3 10v6H3zM3 14h18m-14 3h.1m4 0h.1",
   search: "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0m-2 5 6 6",
   layers: "M2 7l10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5",
+  brain: "M9 3a3 3 0 0 0-3 3v1a3 3 0 0 0-2 5 3 3 0 0 0 1 5 3 3 0 0 0 4 3V3Zm6 0a3 3 0 0 1 3 3v1a3 3 0 0 1 2 5 3 3 0 0 1-1 5 3 3 0 0 1-4 3V3Z",
   stop: "M6 6h12v12H6z",
   play: "M6 4v16l14-8z",
   arrow: "M3 12h18m-6-6 6 6-6 6",
@@ -45,6 +46,7 @@ let key = "",
   tab = "overview",
   filter = "",
   selected = "",
+  profile = "auto",
   paused = false,
   busy = false,
   refreshing = false,
@@ -86,18 +88,21 @@ function show(view) {
   if (view !== "preferences") clearKey();
   tab = view;
   $("preferences").hidden = view !== "preferences";
-  $("add").hidden = view === "preferences";
+  $("reasoning").hidden = view !== "reasoning";
+  $("add").hidden = view === "preferences" || view === "reasoning";
   if (view === "preferences") fillSettings();
+  if (view === "reasoning") fillReasoning();
   all("[data-tab]").forEach((b) => b.classList.toggle("active", b.dataset.tab === view));
   $("title").textContent = {
     overview: "Model dashboard",
     downloads: "Downloads",
     logs: "Gateway activity",
+    reasoning: "Reasoning profiles",
     preferences: "Settings",
   }[view];
   $("overview").hidden = view !== "overview";
   $("downloads").hidden = view !== "downloads";
-  $("logs").hidden = view === "downloads" || view === "preferences";
+  $("logs").hidden = view === "downloads" || view === "preferences" || view === "reasoning";
   $("logs").style.marginTop = view === "logs" ? "0" : "22px";
   $("logTools").hidden = view !== "logs";
   $("expand").hidden = view === "logs";
@@ -530,18 +535,71 @@ function fillLayers(options) {
   }
   syncLayers();
 }
-function fillSettings() {
-  compactSummary();
-  $("keySource").textContent = data.key_rotated ? "Rotated" : "Configured";
-  fillImageSettings();
+function renderProfiles() {
+  const profiles = data.profiles || {};
+  const names = Object.keys(profiles);
+  if (!names.includes(profile)) profile = names[0] || "auto";
+  $("profileSelect").replaceChildren(
+    ...names.map((name) => {
+      const info = profiles[name];
+      const label = info.display_name + (info.built_in ? "" : " · " + info.layers + " layer" + (info.layers === 1 ? "" : "s"));
+      return new Option(label, name);
+    }),
+  );
+  $("profileSelect").value = profile;
+  $("profileList").replaceChildren(
+    ...names.map((name) => {
+      const info = profiles[name];
+      const row = el("div", null, "file" + (name === profile ? " selected" : ""));
+      row.onclick = () => { profile = name; fillReasoning(); };
+      const body = el("div");
+      body.append(
+        el("b", info.display_name),
+        el("p", [name, info.execution_model_id, info.layers + " layer" + (info.layers === 1 ? "" : "s")].join(" · ")),
+      );
+      const tick = el("span", null, "tick");
+      if (name === profile) tick.append(icon("check"));
+      row.append(icon("brain"), body, tick);
+      return row;
+    }),
+  );
+  if (!names.length) $("profileList").append(el("p", "No reasoning profiles configured.", "empty"));
+}
+async function fillReasoning() {
+  renderProfiles();
+  $("renameProfile").disabled = $("deleteProfile").disabled = busy || !profile;
+  $("deleteProfile").hidden = profile === "auto" || profile === "gateway";
+  $("renameProfile").hidden = profile === "auto" || profile === "gateway";
+  $("profileHint").textContent =
+    profile === "auto" || profile === "gateway"
+      ? "Built-in profiles keep their reserved names. Clients use \"auto\" (or omit the model) to select this profile."
+      : "Clients select this profile by sending \"model\": \"" + profile + "\" to /v1/chat/completions.";
+  $("profileTitle").textContent =
+    profile === "auto" ? "Auto Compact Mode" : "Auto Compact Mode · " + profile;
+  let config = data.auto_compact;
+  if (profile !== "auto") {
+    try {
+      config = await api("profiles/" + encodeURIComponent(profile));
+    } catch (e) {
+      toast(e.message);
+      return;
+    }
+  }
+  const fields = $("compact").elements;
   const options = () => data.text_models.map((name) => new Option(name, name));
-  for (const field of $("compact").querySelectorAll(":scope > .fields [name]")) {
-    const value = data.auto_compact[field.name];
+  fields.display.value = (data.profiles || {})[profile]?.display_name || "";
+  for (const field of fields) {
+    if (!field.name || field.name === "display") continue;
     if (field.name.endsWith("_model_id")) field.replaceChildren(...options());
-    if (field.type === "checkbox") field.checked = value;
-    else field.value = value;
+    if (field.type === "checkbox") field.checked = config[field.name];
+    else field.value = config[field.name];
   }
   fillLayers(options);
+  compactSummary();
+  fillImageSettings();
+}
+function fillSettings() {
+  $("keySource").textContent = data.key_rotated ? "Rotated" : "Configured";
 }
 function syncImageControls() {
   const fields = $("images").elements;
@@ -591,15 +649,65 @@ function formValues(form) {
   }
   return values;
 }
+$("profileSelect").onchange = () => {
+  profile = $("profileSelect").value;
+  fillReasoning();
+};
+$("newProfile").onclick = async () => {
+  const name = prompt("New reasoning profile name (used as the client model ID):", "");
+  if (!name) return;
+  try {
+    await api("profiles", "POST", { name: name.trim() });
+    profile = name.trim();
+    await refresh(true);
+    fillReasoning();
+    toast("Created profile " + name.trim());
+  } catch (e) {
+    toast(e.message);
+  }
+};
+$("renameProfile").onclick = async () => {
+  const name = prompt("Rename profile \"" + profile + "\" to:", profile);
+  if (!name || name === profile) return;
+  try {
+    await api("profiles/" + encodeURIComponent(profile) + "/rename", "POST", { name: name.trim() });
+    profile = name.trim();
+    await refresh(true);
+    fillReasoning();
+    toast("Renamed profile");
+  } catch (e) {
+    toast(e.message);
+  }
+};
+$("deleteProfile").onclick = async () => {
+  if (!confirm("Delete reasoning profile \"" + profile + "\"? Clients using it will fall back to explicit model IDs.")) return;
+  try {
+    await api("profiles/" + encodeURIComponent(profile), "DELETE");
+    profile = "auto";
+    await refresh(true);
+    fillReasoning();
+    toast("Deleted profile");
+  } catch (e) {
+    toast(e.message);
+  }
+};
 $("compact").onsubmit = async (event) => {
   event.preventDefault();
   try {
     const values = formValues($("compact"));
+    const display = values.display;
+    delete values.display;
     values.layers = Array.from(all("#reasoningLayers fieldset:enabled"), formValues);
-    await api("auto-compact", "PUT", values);
+    const query = profile && profile !== "auto" ? "?profile=" + encodeURIComponent(profile) : "";
+    await api("auto-compact" + query, "PUT", values);
+    if (display !== ((data.profiles || {})[profile] || {}).display_name) {
+      await api("profiles/" + encodeURIComponent(profile || "auto") + "/display-name", "PUT", {
+        display_name: display || null,
+      });
+    }
     await refresh(true);
-    compactSummary();
-    toast("Saved Auto Compact settings");
+    fillReasoning();
+    toast("Saved profile settings");
   } catch (error) {
     toast(error.message);
   }

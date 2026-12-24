@@ -2,7 +2,7 @@
 
 OpenAI Orchestra gives clients one OpenAI-compatible API for local **llama.cpp**, local **Basalt** and **remote** models. Clients can choose a model directly or use Auto Compact Mode with up to 16 optional reasoning layers before a fixed execution model. Orchestra starts managed servers on demand, queues requests and releases GPU resources when switching models or generating images.
 
-[Quick start](#quick-start) · [Dashboard](#model-dashboard) · [Engine selection](#choose-an-engine-in-configyaml) · [Auto Compact](#auto-compact-mode-and-migration) · [Vision compaction](#image-descriptions-for-auto) · [Reasoning layers](#reasoning-layers) · [Routing](#switch-engines-without-changing-clients) · [Basalt installation](#install-basalt-and-qwen4) · [API](#use-the-api) · [Images](#image-generation) · [Docker](#docker) · [Services](#persistent-services) · [Troubleshooting](#troubleshooting)
+[Quick start](#quick-start) · [Dashboard](#model-dashboard) · [Engine selection](#choose-an-engine-in-configyaml) · [Auto Compact](#auto-compact-mode-and-migration) · [Vision compaction](#image-descriptions-for-auto) · [Reasoning layers](#reasoning-layers) · [Reasoning profiles](#multiple-reasoning-profiles) · [Routing](#switch-engines-without-changing-clients) · [Basalt installation](#install-basalt-and-qwen4) · [API](#use-the-api) · [Images](#image-generation) · [Docker](#docker) · [Services](#persistent-services) · [Troubleshooting](#troubleshooting)
 
 ## Quick start
 
@@ -85,7 +85,7 @@ dashboard:
 3. Adjust context length, idle timeout and engine parameters. GGUF supports GPU layers, CPU threads, batch size and an optional adjacent `mmproj*.gguf`. Basalt supports GPU index, KV format and dynamic vision. Advanced settings also supply sampling defaults. Explicit API request values take priority. Changing files builds a new profile. Review the settings before saving, especially if the YAML uses custom engine flags.
 4. **Save** unloads the selected managed server and applies the new profile on next request. **Save & load** also starts the engine immediately and restores the previous definition if startup fails. Changes wait for active requests and streams. The square stop button unloads the selected managed process. **Restore original** reverts to the profile before the first edit.
 
-Model settings, Auto Compact and image settings write directly to the active YAML file. The first launch migrates existing dashboard profiles from JSON. The `dashboard_state` section records restore points and dashboard-created IDs. Back up the file before upgrading. Rewritten YAML sections may lose comments. Restart after manual edits before saving from the dashboard. Docker single-file mounts are updated in place, so use the dashboard as the sole writer while it runs.
+Model settings, Auto Compact, reasoning profiles and image settings write directly to the active YAML file. The first launch migrates existing dashboard profiles from JSON. The `dashboard_state` section records restore points, dashboard-created IDs, profile display names and the rotated key digest. Back up the file before upgrading. Rewritten YAML sections may lose comments. Restart after manual edits before saving from the dashboard. Docker single-file mounts are updated in place, so use the dashboard as the sole writer while it runs.
 
 ### Add IDs and keep a model loaded
 
@@ -107,9 +107,9 @@ Enable **Keep model loaded** and click **Save & load** to keep that ID in memory
 
 ### Settings
 
-Expand **Auto Compact Mode**, **Image generation** or **Gateway API key** independently. Collapsing a section keeps edits in the form. Save each section before leaving the page.
+Expand **Gateway API key** independently on **Settings**. Collapsing a section keeps edits in the form. Save each section before leaving the page.
 
-**Auto Compact Mode** lets you select the compaction and execution models separately. Under **Reasoning layers**, choose zero to 16 intermediate steps for `auto`. The collapsed row shows the saved names and model IDs. See [Auto Compact Mode and migration](#auto-compact-mode-and-migration) for routing defaults.
+Auto Compact settings, reasoning layers and image generation live on the dedicated **Reasoning** page. See [Multiple reasoning profiles](#multiple-reasoning-profiles) for named profiles with per-role reasoning layers.
 
 **Gateway API key** controls API clients on port 8000. Generate a random key or enter and confirm 24–256 printable ASCII characters without spaces. Copy it to your password manager before clicking **Change API key**. The previous key stops working for new requests immediately. The dashboard key, upstream credentials and YAML stay unchanged. Signed image links using the gateway key expire on rotation unless you set a separate `signed_url_secret`.
 
@@ -270,13 +270,13 @@ To switch **per request** without restarting, send `local-chat`, `qwen4-basalt` 
 
 ### Auto Compact Mode and migration
 
-Chat requests using `auto`, `gateway` or no model go to `execution_model_id`. For an eligible final user turn, only its text goes to `compaction_model_id` first. Both fields take registered IDs. Dashboard **Settings → Auto Compact Mode** lists local and remote text models. Set `text_generation: false` on incompatible entries. Changes persist in the YAML `auto_compact` section.
+Chat requests using `auto`, `gateway` or no model go to `execution_model_id`. For an eligible final user turn, only its text goes to `compaction_model_id` first. Both fields take registered IDs. Dashboard **Reasoning → Auto Compact Mode** lists local and remote text models. Set `text_generation: false` on incompatible entries. Changes persist in the YAML `auto_compact` section.
 
 Legacy routing settings are accepted on startup. Set both IDs explicitly before upgrading if the destination matters. In their absence, Orchestra uses `routes.chat.model` or the first registered non-classifier model for execution and the old `gateway.classifier_model` or execution model for compaction. Remove unused classifier labels, timeouts, route keywords and the optional `image_gen` route. Route names still work as explicit aliases. The supplied [compaction prompt](ai-gateway/prompts/compact.txt) can be edited in Settings or overridden with `auto_compact.system_prompt`.
 
 #### Compaction cost controls
 
-Existing YAML values take precedence. For the new defaults on an upgraded gateway, open **Settings → Auto Compact Mode** and save the following values.
+Existing YAML values take precedence. For the new defaults on an upgraded gateway, open **Reasoning → Auto Compact Mode** and save the following values.
 
 | Setting | Default | Behavior |
 | --- | --- | --- |
@@ -291,7 +291,7 @@ Only the final user text is eligible for rewriting. Prior turns, tools, tool res
 
 ### Image descriptions for auto
 
-Enable **Vision** on the compactor model (Basalt requires a compatible pack with `model_options.vision: dynamic`, llama.cpp requires a matching projector). In **Settings → Auto Compact Mode**, enable **Describe attached images** (`auto_compact.image_to_text: true`, default off). Only explicit `auto` requests use this feature. It operates independently of text compaction and its threshold.
+Enable **Vision** on the compactor model (Basalt requires a compatible pack with `model_options.vision: dynamic`, llama.cpp requires a matching projector). In **Reasoning → Auto Compact Mode**, enable **Describe attached images** (`auto_compact.image_to_text: true`, default off). Only explicit `auto` requests use this feature. It operates independently of text compaction and its threshold.
 
 After optional text compaction, the gateway sends user and tool images, including replayed history, to the configured compactor. Remote compactors receive the images. Each distinct image URL costs one additional call per request, with the compaction timeout per image. The gateway replaces images in the working copy with detailed descriptions. Layers see the latest user text and descriptions. Execution sees the converted history too. Descriptions can miss details. For direct pixel analysis select a vision model explicitly. If description fails, fallback retains the original image for execution, which requires vision support. Disable fallback for an explicit 502 instead.
 
@@ -299,7 +299,7 @@ To verify the setup, send a screenshot as an OpenAI `image_url` content part wit
 
 ### Reasoning layers
 
-Open **Settings → Auto Compact Mode → Reasoning layers**. Choose **0–16** layers, expand each row, then set its name, registered text model ID and system prompt. Save Auto Compact settings to write the ordered list to `config.yaml`. Reducing the count and saving removes the trailing layers. Zero is the default and keeps the existing workflow.
+Open **Reasoning → Auto Compact Mode → Reasoning layers** (a dedicated page in the dashboard navigation). Choose **0–16** layers, expand each row, then set its name, registered text model ID and system prompt. Save profile settings to write the ordered list to `config.yaml`. Reducing the count and saving removes the trailing layers. Zero is the default and keeps the existing workflow.
 
 For example, add this list inside the existing `auto_compact` section, replacing `layers: []`. Substitute your own model IDs. The planner proposes an approach, the reviewer checks it, and the execution model answers.
 
@@ -320,7 +320,7 @@ For example, add this list inside the existing `auto_compact` section, replacing
 
 **Latency warning.** Earlier advice accumulates in the context window. Keep briefs short and leave room for the final answer. Each layer adds a sequential inference call before the first response token. Switching model IDs between the compactor, layers and execution model can drastically increase latency when weights must be unloaded and reloaded. Start with one layer using the execution model. Check **Logs** for `Auto layer` timings and failures.
 
-- Only an explicit `"model": "auto"` chat turn ending in user text runs layers. A successfully described image counts as text, so image-only user turns can run layers too. Direct IDs, `gateway`, omitted model IDs and turns ending in tool results bypass layers.
+- Only an explicit `"model": "auto"` (or a named reasoning profile — see below) chat turn ending in user text runs layers. A successfully described image counts as text, so image-only user turns can run layers too. Direct IDs, `gateway`, omitted model IDs and turns ending in tool results bypass layers.
 - Layers run after the compaction decision, even when compaction is disabled or skipped. Each receives the current user text (compacted if accepted) and all earlier advice. Remote layers see this text, including code and any image descriptions from that turn. Layers receive no raw images, prior chat history or client tools.
 - Advice is appended to the current user message for execution. It does not replace the request, enter stored session history or stream separately. The execution model retains control of tool calls and image generation.
 - Defaults are temperature `0.2`, `max_tokens: 1024` and `timeout_seconds: 120` per layer including startup. **Advanced parameters** supports `top_p`, `top_k`, `frequency_penalty`, `presence_penalty` and `seed`. Leave fields blank to inherit backend defaults. Support varies by engine.
@@ -331,6 +331,58 @@ For example, add this list inside the existing `auto_compact` section, replacing
 Try the three-layer [balanced](reasoning-presets/balanced.yaml), [quality](reasoning-presets/quality.yaml) or [speed](reasoning-presets/speed.yaml) preset, or use [five-layer review](reasoning-presets/review-five.yaml) to separate research planning and future improvements. These are starting points. Replace `fast` and `coder` with registered text model IDs. Merge the settings into your existing `auto_compact` section, keeping your image settings and custom compaction prompt.
 
 All layers run before execution. For a separate check of a completed answer, use the [manual verification prompt](reasoning-presets/verify-answer.txt) in a fresh chat with the request, response and supporting evidence.
+
+### Multiple reasoning profiles
+
+Different roles benefit from different reasoning steps. Instead of one `auto` mode, you can define any number of **named reasoning profiles**, each with its own compaction settings, execution model and reasoning layers. Clients select a profile by sending its name as the chat model ID:
+
+```json
+{"model": "Software Engineer", "messages": [{"role": "user", "content": "Refactor this module"}]}
+```
+
+Manage profiles on the dashboard **Reasoning** page: create, rename, delete and edit each profile's layers. A profile can also carry a friendly display name (for example `auto` can be displayed as `General Advisor`) without changing the ID clients send. Built-in `auto` and `gateway` keep their reserved IDs.
+
+In `config.yaml`, named profiles are nested sections inside `auto_compact`. The flat top-level keys remain the default `auto` profile, so existing configurations keep working unchanged:
+
+```yaml
+auto_compact:
+  # Default profile (flat keys): used by "auto", "gateway" and omitted model IDs.
+  compaction_model_id: classifier
+  execution_model_id: local-chat
+  layers: []
+  # Named profiles: each is a complete set of Auto Compact settings.
+  Software Engineer:
+    compaction_model_id: classifier
+    execution_model_id: coder
+    min_prompt_tokens: 2048
+    min_reduction_percent: 20
+    policy: adaptive
+    fallback_to_original: true
+    layers:
+      - name: Architect
+        model_id: coder
+        system_prompt: "Identify constraints and propose a short implementation plan. Do not execute it."
+        temperature: 0.2
+      - name: Reviewer
+        model_id: coder
+        system_prompt: "Check the plan against the request. Recommend corrections and acceptance tests."
+        temperature: 0.1
+  General Advisor:
+    compaction_model_id: classifier
+    execution_model_id: local-chat
+    layers:
+      - name: Analyst
+        model_id: local-chat
+        system_prompt: "Clarify intent and list relevant entities. Do not solve the task."
+```
+
+Rules:
+
+- Profile names must differ from every model ID and route name. They may contain letters, digits, spaces, dots, underscores and hyphens (1–64 characters).
+- A named profile behaves exactly like `auto`: compaction decision, optional vision compaction, then its own layers, then execution. The legacy `gateway` alias and omitted model IDs still use the default profile.
+- A route whose name matches a profile is resolved as that profile (profiles take precedence over route aliases with the same name). Choose distinct names to avoid ambiguity.
+- Renaming a model ID updates references inside every profile. Deleting a model ID is blocked while any profile references it.
+- Invalid profile settings (unknown model IDs, bad layers) fail that request with HTTP 400/502 rather than affecting other profiles.
 
 ### Lifecycle and resource management
 
@@ -474,7 +526,7 @@ curl -N "$base/v1/chat/completions" -H "$auth" -H 'Content-Type: application/jso
 
 **Maximum images per request** applies to the entire batch. For example, two calls requesting one image each exceed a limit of one. Orchestra rejects the batch before starting an image job. Dashboard logs distinguish validation failures such as `reason=image_limit`, `duplicate_id` and `unsupported_size` from backend execution errors.
 
-If the client provides tools and none are pending, the model gets one chance to correct a rejected batch or choose another action. For example, it can call the client's `view_image` function to inspect existing project files. Already pending client calls pass through. Failures after execution begins never trigger this correction. To intentionally create multiple images in one request, adjust **Settings → Image generation → Maximum images per request**.
+If the client provides tools and none are pending, the model gets one chance to correct a rejected batch or choose another action. For example, it can call the client's `view_image` function to inspect existing project files. Already pending client calls pass through. Failures after execution begins never trigger this correction. To intentionally create multiple images in one request, adjust **Reasoning → Image generation → Maximum images per request**.
 
 If a buffered tool call or a follow-up to a tool result hits the model's output limit (`finish=length`), Orchestra discards the interrupted turn and requests one smaller step. It keeps the client token limit and any completed image results. After a tool result, the retry includes a temporary user-role message labeled `[Gateway delivery notice]` because some model templates require system messages to appear first. The notice stays out of session history. The gateway never executes partial calls. If the retry also hits the limit, split the work further or raise the client's output budget. Check **Logs** for `completion_tokens`, `tool_calls` and `Tool turn retry` to diagnose interrupted workflows.
 

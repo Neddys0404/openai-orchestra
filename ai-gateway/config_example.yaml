@@ -22,6 +22,8 @@ auto_compact:
   enabled: true
   compaction_model_id: classifier
   execution_model_id: chat
+  # Optional display name shown in the dashboard and logs for the default profile.
+  # display_name: "General Advisor"
   # Only explicit model "auto" runs these 0–16 layers, even if compaction skips.
   # Switching model IDs can drastically increase latency. Replace [] to enable.
   layers: []
@@ -32,6 +34,20 @@ auto_compact:
   #     max_tokens: 1024
   #     timeout_seconds: 120
   #     top_p: 0.9
+  # Named reasoning profiles. Each nested section is a complete set of the settings
+  # above with its own layers. Clients select one by sending its name as the model ID,
+  # for example {"model": "Software Engineer"}. Names must differ from model IDs and routes.
+  #   Software Engineer:
+  #     compaction_model_id: classifier
+  #     execution_model_id: chat
+  #     layers:
+  #       - name: Architect
+  #         model_id: chat
+  #         system_prompt: "Identify constraints and propose a short implementation plan."
+  #   General Advisor:
+  #     compaction_model_id: classifier
+  #     execution_model_id: chat
+  #     layers: []
   min_prompt_tokens: 2048
   min_reduction_percent: 20
   policy: adaptive  # adaptive, when_loaded or always

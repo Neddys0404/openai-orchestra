@@ -28,6 +28,14 @@ class Rename(BaseModel):
     name: str
 
 
+class ProfileName(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+
+
+class DisplayName(BaseModel):
+    display_name: str | None = Field(None, max_length=64)
+
+
 class Change(BaseModel):
     profile: Profile
     load: bool = False
@@ -74,9 +82,38 @@ def create_site(control, key):
         return {"ok": True}
 
     @site.put("/api/auto-compact")
-    async def update_auto(params: AutoCompact):
+    async def update_auto(request: Request, params: AutoCompact):
+        profile = request.query_params.get("profile")
         async with control.manager._request_lock:
-            control.update_auto(params)
+            control.update_auto(params, profile)
+        return {"ok": True}
+
+    @site.get("/api/profiles/{profile}")
+    async def get_profile(profile: str):
+        from managers.router_manager import profiles_config, profile_config
+
+        if profile not in profiles_config(control.manager):
+            raise HTTPException(404, "Unknown reasoning profile.")
+        return profile_config(control.manager, profile).model_dump()
+
+    @site.post("/api/profiles", status_code=201)
+    async def create_profile(request: Request, body: ProfileName):
+        await control.create_profile(body.name)
+        return {"ok": True}
+
+    @site.post("/api/profiles/{profile}/rename")
+    async def rename_profile(profile: str, body: ProfileName):
+        await control.rename_profile(profile, body.name)
+        return {"ok": True}
+
+    @site.delete("/api/profiles/{profile}")
+    async def delete_profile(profile: str):
+        await control.delete_profile(profile)
+        return {"ok": True}
+
+    @site.put("/api/profiles/{profile}/display-name")
+    async def set_display_name(profile: str, body: DisplayName):
+        await control.set_display_name(profile, body.display_name)
         return {"ok": True}
 
     @site.put("/api/images")

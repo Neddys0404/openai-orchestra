@@ -451,6 +451,76 @@ class DashboardTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(manager.config["routes"], {"other": {"model": "remote"}})
             self.assertNotIn("chat", manager.config["dashboard_state"]["originals"])
 
+
+    async def test_reasoning_profile_crud(self):
+        # Create a named profile cloned from the default.
+        result = await self.client.post(
+            "/api/profiles", json={"name": "Software Engineer"}, headers=self.headers
+        )
+        self.assertEqual(result.status_code, 201)
+        snapshot = self.control.snapshot()
+        self.assertIn("Software Engineer", snapshot["profiles"])
+        self.assertFalse(snapshot["profiles"]["Software Engineer"]["built_in"])
+        self.assertEqual(snapshot["profiles"]["auto"]["built_in"], True)
+        # Saved profiles survive a gateway reload.
+        saved = ModelManager(self.config).config["auto_compact"]
+        self.assertIn("Software Engineer", saved)
+        self.assertEqual(saved["Software Engineer"]["execution_model_id"], "chat")
+        # Fetch and update the named profile with layers.
+        result = await self.client.get(
+            "/api/profiles/Software%20Engineer", headers=self.headers
+        )
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.json()["execution_model_id"], "chat")
+        params = dict(
+            compaction_model_id="classifier",
+            execution_model_id="chat",
+            layers=[dict(name="Plan", model_id="classifier", system_prompt="Plan")],
+        )
+        result = await self.client.put(
+            "/api/auto-compact?profile=Software+Engineer", json=params, headers=self.headers
+        )
+        self.assertEqual(result.status_code, 200)
+        saved = ModelManager(self.config).config["auto_compact"]
+        self.assertEqual(len(saved["Software Engineer"]["layers"]), 1)
+        # The flat default profile is untouched (no explicit keys were added).
+        self.assertNotIn("execution_model_id", saved)
+        # Rename updates references and the file.
+        result = await self.client.post(
+            "/api/profiles/Software Engineer/rename",
+            json={"name": "Senior Engineer"},
+            headers=self.headers,
+        )
+        self.assertEqual(result.status_code, 200)
+        saved = ModelManager(self.config).config["auto_compact"]
+        self.assertNotIn("Software Engineer", saved)
+        self.assertIn("Senior Engineer", saved)
+        # Display name is stored under dashboard_state.
+        result = await self.client.put(
+            "/api/profiles/Senior Engineer/display-name",
+            json={"display_name": "Software Engineer"},
+            headers=self.headers,
+        )
+        self.assertEqual(result.status_code, 200)
+        snapshot = self.control.snapshot()
+        self.assertEqual(
+            snapshot["profiles"]["Senior Engineer"]["display_name"], "Software Engineer"
+        )
+        # Deleting removes the profile entirely.
+        result = await self.client.delete(
+            "/api/profiles/Senior Engineer", headers=self.headers
+        )
+        self.assertEqual(result.status_code, 200)
+        self.assertNotIn(
+            "Senior Engineer", self.control.snapshot()["profiles"]
+        )
+        # Reserved and conflicting names are rejected.
+        for bad in ("auto", "gateway", "chat", "classifier", "remote"):
+            result = await self.client.post(
+                "/api/profiles", json={"name": bad}, headers=self.headers
+            )
+            self.assertEqual(result.status_code, 409)
+
     async def test_delete_referenced_id_and_unknown_rejected(self):
         await self.client.put("/api/auto-compact", headers=self.headers,
             json={"compaction_model_id":"classifier","execution_model_id":"chat"})

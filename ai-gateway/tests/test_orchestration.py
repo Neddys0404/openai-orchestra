@@ -1315,3 +1315,116 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
             r = await self.client.post("/v1/completions", content=b"test")
             self.assertEqual(r.status_code, 413)
             self.assertIn("3 bytes", r.json()["error"]["message"])
+
+
+class NamedProfileTests(unittest.IsolatedAsyncioTestCase):
+    """Multiple auto-mode profiles with their own reasoning layers."""
+
+    def setUp(self):
+        self.auto = dict(
+            compaction_model_id="small",
+            execution_model_id="big",
+            min_prompt_tokens=3,
+            policy="always",
+        )
+        import tempfile, sys
+
+        self.images = dict(
+            enabled=False,
+            model="paint",
+            sd_cli=sys.executable,
+            vae=__file__,
+            llm=__file__,
+            diffusion_model=__file__,
+            output_directory=self.enterContext(tempfile.TemporaryDirectory()),
+        )
+        models = {k: {"endpoint": "http://local"} for k in ("small", "big", "fast")}
+        self.config = dict(
+            models=models,
+            image_generation=self.images,
+            auto_compact={
+                **self.auto,
+                "Software Engineer": dict(
+                    self.auto,
+                    execution_model_id="fast",
+                    layers=[
+                        dict(name="Plan", model_id="small", system_prompt="Plan it"),
+                        dict(name="Review", model_id="small", system_prompt="Review it"),
+                    ],
+                ),
+            },
+        )
+        registry = ModelRegistry(models)
+        self.infer = AsyncMock(return_value=answer("ok"))
+        self.endpoint = AsyncMock(return_value="http://local")
+        from api import auth, openai
+        from managers.model_manager import model_manager
+
+        for obj, key, value in [
+            (auth, "authorize", lambda _: None),
+            (openai, "authorize", lambda _: None),
+            (openai, "router_manager", RouterManager({}, registry, None)),
+            (model_manager, "config", self.config),
+            (model_manager, "registry", registry),
+            (model_manager, "get_endpoint", self.endpoint),
+            (model_manager, "_request_lock", asyncio.Lock()),
+            (openai.client, "completion", self.infer),
+        ]:
+            self.enterContext(patch.object(obj, key, value))
+        self.client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        )
+        self.addAsyncCleanup(self.client.aclose)
+
+    async def post(self, text, model="big"):
+        r = await self.client.post(
+            "/v1/chat/completions",
+            json=dict(messages=[dict(role="user", content=text)], model=model),
+        )
+        self.assertFalse(model_manager._request_lock.locked())
+        return r
+
+    @property
+    def body(self):
+        return self.infer.await_args.args[1]
+
+    async def test_named_profile_runs_its_own_layers(self):
+        r = await self.post("design a rate limiter", model="Software Engineer")
+        self.assertEqual(r.status_code, 200)
+        # compaction (small) + 2 layers (small) + execution (fast)
+        self.assertEqual(self.infer.await_count, 4)
+        self.assertEqual(self.body["model"], "fast")
+        # Advice from both layers is appended to the user text.
+        content = self.body["messages"][-1]["content"]
+        self.assertIn("Optional advice from layer 1", content)
+        self.assertIn("Optional advice from layer 2", content)
+
+    async def test_default_profile_unaffected_by_named_profile(self):
+        # "auto" still uses the flat top-level settings and runs no layers.
+        r = await self.post("please explain rate limiting", model="auto")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.infer.await_count, 2)  # compaction + execution
+        self.assertEqual(self.body["model"], "big")
+
+    async def test_legacy_gateway_skips_layers(self):
+        r = await self.post("hello", model="gateway")
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.infer.await_count, 1)
+        self.assertEqual(self.body["model"], "big")
+
+    async def test_profile_validation_rejects_bad_model(self):
+        self.config["auto_compact"]["Broken"] = dict(
+            self.auto, execution_model_id="missing"
+        )
+        r = await self.post("hi", model="Broken")
+        self.assertEqual(r.status_code, 400)
+
+    async def test_rename_via_router_display(self):
+        from managers.router_manager import RouterManager
+
+        registry = ModelRegistry(self.config["models"])
+        router = RouterManager({}, registry)  # no manager: legacy behavior
+        self.assertEqual(router.resolve_model("big"), "big")
+        with_manager = RouterManager({}, registry, type("M", (), {"config": self.config})())
+        self.assertEqual(with_manager.resolve_model("Software Engineer"), "fast")
+        self.assertEqual(with_manager.resolve_display("Software Engineer"), "Software Engineer")

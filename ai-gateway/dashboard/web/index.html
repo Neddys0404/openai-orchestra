@@ -35,6 +35,7 @@
             <button data-tab="downloads">
               <i data-icon="download"></i>Downloads <span id="pending" hidden></span>
             </button>
+            <button data-tab="reasoning"><i data-icon="brain"></i>Reasoning</button>
             <button data-tab="logs"><i data-icon="terminal"></i>Logs</button>
             <button data-tab="preferences"><i data-icon="tune"></i>Settings</button>
           </nav>
@@ -213,16 +214,36 @@
             </article>
           </div>
         </section>
-        <section id="preferences" hidden>
-          <details class="card">
+        <section id="reasoning" hidden>
+          <div class="columns">
+            <article class="card">
+              <div class="flex">
+                <h2>Reasoning profiles</h2>
+                <button class="text" id="newProfile"><i data-icon="plus"></i>Add profile</button>
+              </div>
+              <p>Select a profile to edit its Auto Compact settings and reasoning layers. Clients pick a profile by sending its name as the chat model ID, for example <code>"model": "auto"</code> or <code>"model": "Software Engineer"</code>. Each profile can use different models and reasoning steps.</p>
+              <div id="profileList"></div>
+              <div class="flex slotbar">
+                <label class="row">
+                  Edit profile
+                  <select id="profileSelect"></select>
+                </label>
+                <button class="text" id="renameProfile">Rename</button>
+                <button class="text" id="deleteProfile">Delete</button>
+              </div>
+              <p id="profileHint"></p>
+            </article>
+          </div>
+          <details class="card" open id="profileCard">
             <summary>
               <i data-icon="layers"></i>
-              <span class="settingTitle"><strong>Auto Compact Mode</strong><span id="compactRoute"></span></span>
+              <span class="settingTitle"><strong id="profileTitle">Auto Compact Mode</strong><span id="compactRoute"></span></span>
               <span class="pill" id="compactStatus"></span>
             </summary>
             <p>Auto always uses the execution model. Set the minimum input to 0 to disable the token threshold. Adaptive skips compaction when its estimated cost exceeds the savings.</p>
             <form id="compact">
               <div class="fields">
+                <label>Profile display name<input name="display" maxlength="64" placeholder="Shown in logs and client pickers" /></label>
                 <label class="check wide">Auto Compact Mode<input type="checkbox" name="enabled" /></label>
                 <label class="check wide">Describe attached images for auto (requires vision on the compactor, sends images to that model even when text compaction skips)<input type="checkbox" name="image_to_text" /></label>
                 <label>Compactor Model<select name="compaction_model_id" required></select></label>
@@ -237,7 +258,7 @@
                 <label class="check wide">Fallback to original prompt and skip failed layers<input type="checkbox" name="fallback_to_original" /></label>
               </div>
               <h3>Reasoning layers</h3>
-              <p>Only requests using <code>auto</code> run these layers. Each receives the latest user text and earlier advice, even if compaction is skipped. The execution model gives the final answer. Each step adds delay and uses context. Saving fewer layers removes the last ones.</p>
+              <p>Requests using this profile run these layers in order before the execution model answers. Each layer receives the latest user text and earlier advice, even if compaction is skipped. Saving fewer layers removes the last ones.</p>
               <div class="fields">
                 <label>Number of layers<select id="layerCount"></select></label>
               </div>
@@ -269,7 +290,7 @@
                   </details>
                 </fieldset>
               </template>
-              <div class="flex actions"><button class="primary">Save Auto Compact settings</button></div>
+              <div class="flex actions"><button class="primary">Save profile settings</button></div>
             </form>
           </details>
           <details class="card">
@@ -286,7 +307,7 @@
                 <label>Engine<select name="engine"><option value="sd-cli">stable-diffusion.cpp (sd-cli)</option></select></label>
                 <label>Image generation model<select name="model" id="imageModel"></select></label>
                 <label>Maximum images per request<input type="number" name="max_images" min="1" max="8" required /></label>
-                <label class="check">Debug logging<input name="debug_logging" type="checkbox" /></label>
+                <label class="check">Debug logging<input name="debug_logging" /></label>
               </div>
               <h3>Internal tools</h3>
               <p id="toolCompatibility"></p>
@@ -347,6 +368,8 @@
               </div>
             </form>
           </details>
+        </section>
+        <section id="preferences" hidden>
           <details class="card">
             <summary>
               <i data-icon="key"></i>

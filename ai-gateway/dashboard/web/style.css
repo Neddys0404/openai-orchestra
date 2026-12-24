@@ -749,29 +749,35 @@ dialog::backdrop {
   white-space: nowrap;
   gap: 4px;
 }
-#preferences {
+#preferences,
+#reasoning {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   gap: 16px;
 }
-#preferences .card {
+#preferences .card,
+#reasoning .card {
   margin: 0;
   padding: 0 24px;
 }
-#preferences .card[open] {
+#preferences .card[open],
+#reasoning .card[open] {
   padding-bottom: 24px;
 }
-#preferences summary {
+#preferences summary,
+#reasoning summary {
   display: flex;
   align-items: center;
   gap: 16px;
   list-style: none;
   padding: 20px 0;
 }
-#preferences summary::-webkit-details-marker {
+#preferences summary::-webkit-details-marker,
+#reasoning summary::-webkit-details-marker {
   display: none;
 }
-#preferences summary::after {
+#preferences summary::after,
+#reasoning summary::after {
   content: "";
   width: 8px;
   height: 8px;
@@ -781,15 +787,19 @@ dialog::backdrop {
   transform: rotate(45deg);
   margin: 0 4px 4px;
 }
-#preferences details[open] > summary::after {
+#preferences details[open] > summary::after,
+#reasoning details[open] > summary::after {
   transform: rotate(225deg);
   margin-bottom: -4px;
 }
 #preferences summary:hover,
-#preferences summary i {
+#preferences summary i,
+#reasoning summary:hover,
+#reasoning summary i {
   color: var(--hot);
 }
-#preferences summary i {
+#preferences summary i,
+#reasoning summary i {
   padding: 12px;
   border-radius: 14px;
   background: #fff1ed;
@@ -809,23 +819,27 @@ dialog::backdrop {
   color: var(--gray);
   font-weight: 500;
 }
-#preferences .enabled {
+#preferences .enabled,
+#reasoning .enabled {
   background: #eaf9f3;
   color: #087552;
 }
-#preferences .fields {
+#preferences .fields,
+#reasoning .fields {
   grid-template-columns: minmax(0, 1fr);
   gap: 0;
   margin: 0;
 }
-#preferences .fields label {
+#preferences .fields label,
+#reasoning .fields label {
   grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
   gap: 20px;
   padding: 12px 0;
   border-top: 1px solid #ededf1;
   font-size: 13px;
 }
-#preferences .check input {
+#preferences .check input,
+#reasoning .check input {
   justify-self: end;
   margin: 0;
   padding: 3px;
@@ -833,12 +847,14 @@ dialog::backdrop {
 #settings .row.check input {
   flex: none;
 }
-#preferences textarea {
+#preferences textarea,
+#reasoning textarea {
   resize: vertical;
   min-height: 100px;
   line-height: 1.5;
 }
-#preferences label:has(textarea) {
+#preferences label:has(textarea),
+#reasoning label:has(textarea) {
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
@@ -861,15 +877,18 @@ dialog::backdrop {
 #images .runtime {
   margin-top: 18px;
 }
-#preferences .runtime {
+#preferences .runtime,
+#reasoning .runtime {
   border-block: 1px solid #ededf1;
   margin: 0;
 }
-#preferences .runtime summary {
+#preferences .runtime summary,
+#reasoning .runtime summary {
   justify-content: space-between;
   font-size: 15px;
 }
 #preferences p,
+#reasoning p,
 #createForm p {
   margin: 0 0 16px;
 }
@@ -877,12 +896,14 @@ dialog::backdrop {
 #rotate p {
   margin-top: 14px;
 }
-#preferences .actions {
+#preferences .actions,
+#reasoning .actions {
   justify-content: flex-end;
   gap: 18px;
   margin-top: 18px;
 }
-#preferences .primary {
+#preferences .primary,
+#reasoning .primary {
   flex: none;
   min-width: 200px;
 }
@@ -919,6 +940,36 @@ dialog::backdrop {
     gap: 10px;
   }
   #preferences .primary {
+    width: 100%;
+  }
+  #reasoning .card {
+    padding-inline: 16px;
+  }
+  #reasoning summary {
+    gap: 10px;
+  }
+  #reasoning summary i {
+    display: none;
+  }
+  .settingTitle strong {
+    font-size: 16px;
+  }
+  #reasoning .pill {
+    font-size: 11px;
+    padding: 5px 9px;
+  }
+  #reasoning .fields label {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+  #reasoning .fields .check {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  #reasoning .actions {
+    flex-wrap: wrap;
+    gap: 10px;
+  }
+  #reasoning .primary {
     width: 100%;
   }
 }
@@ -962,9 +1013,23 @@ dialog::backdrop {
 #reasoningLayers details {
   margin: 0;
 }
-#preferences #layerWarning {
+#reasoning #layerWarning {
   background: #fff3df;
   color: #834207;
   border-radius: 10px;
   padding: 12px 16px;
 }
+#reasoning .columns {
+  margin-bottom: 22px;
+}
+#profileList {
+  display: grid;
+  gap: 8px;
+  margin: 12px 0;
+}
+#profileList .file {
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+}
+

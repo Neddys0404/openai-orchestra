@@ -18,12 +18,46 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from managers.router_manager import MAX_REASONING_LAYERS, AutoCompact, settings, text_models, image_options
+from managers.router_manager import (
+    AUTO,
+    LEGACY,
+    MAX_REASONING_LAYERS,
+    AutoCompact,
+    display_names,
+    image_options,
+    profile_config,
+    profiles_config,
+    settings,
+    text_models,
+)
 from models.registry import ModelDefinition, ModelRegistry
 
 from .config import document, save
 from .library import Downloads, catalog
 from .settings import ImageParameters, ImageSettings
+
+PROFILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_. -]{0,63}")
+
+
+def validate_profile_name(name, manager, current=None):
+    """Auto-mode names are client-facing. Keep them distinct from models and routes."""
+    if not isinstance(name, str) or not PROFILE_NAME.fullmatch(name):
+        raise ValueError(
+            "Use 1-64 letters, digits, spaces, dots, underscores or hyphens."
+        )
+    if name.strip() != name or name.strip() in AUTO:
+        raise ValueError("The profile name cannot be empty or a reserved auto alias.")
+    if name in ("auto", "gateway") and current != name:
+        raise ValueError("auto and gateway are reserved built-in profiles.")
+    reserved = {
+        *text_models(manager),
+        *manager.config.get("routes", {}),
+        *profiles_config(manager),
+    }
+    if name in reserved and current != name:
+        raise ValueError(
+            "The profile name must differ from every model ID and route name."
+        )
 
 
 def command_args(model):
@@ -99,9 +133,10 @@ class Control:
             and urlsplit(m.endpoint).port
         }
         self.saved = {}
+        self.profile_saved = {}
         self.events.add("Dashboard connected to Orchestra")
 
-    def update_auto(self, params):
+    def update_auto(self, params, profile=None):
         names = text_models(self.manager)
         if (
             params.execution_model_id not in names
@@ -111,9 +146,91 @@ class Control:
             raise ValueError("Select registered text models.")
         values = params.model_dump(exclude_none=True)
         data = document(self.manager)
-        data["auto_compact"] = values
+        section = data.setdefault("auto_compact", {})
+        if not isinstance(section, dict):
+            section = {}
+        if profile in (None, "auto"):
+            # Legacy layout: keep the default profile flat at the top level.
+            section.update({k: v for k, v in section.items() if k not in LEGACY})
+            data["auto_compact"] = {**section, **values}
+        else:
+            section[profile] = values
+            data["auto_compact"] = section
         save(self.manager, data)
-        self.events.add("Saved Auto Compact settings")
+        self.profile_saved.pop(profile, None)
+        self.events.add(
+            "Saved "
+            + (f"profile {profile} " if profile not in (None, "auto") else "Auto Compact ")
+            + "settings"
+        )
+
+    async def create_profile(self, name, profile=None):
+        """Clone the default profile into a new named auto-mode profile."""
+        validate_profile_name(name, self.manager)
+        profile = profile or "auto"
+        async with self.manager._request_lock:
+            if name in profiles_config(self.manager):
+                raise ValueError("Profile already exists.")
+            source = profile_config(self.manager, profile)
+            data = document(self.manager)
+            section = data.setdefault("auto_compact", {})
+            if not isinstance(section, dict):
+                section = {}
+            section[name] = source.model_dump(exclude_none=True)
+            section[name]["layers"] = [dict(layer) for layer in section[name].get("layers", [])]
+            save(self.manager, data)
+            self.events.add("Created reasoning profile " + name)
+
+    async def rename_profile(self, name, new):
+        validate_profile_name(new, self.manager, current=name)
+        async with self.manager._request_lock:
+            data = document(self.manager)
+            section = data.get("auto_compact")
+            if not isinstance(section, dict) or name not in section:
+                raise ValueError("Unknown profile.")
+            if new in section and new not in LEGACY:
+                raise ValueError("Profile already exists.")
+            moved = section.pop(name)
+            section[new] = moved
+            state = data.setdefault("dashboard_state", {})
+            names = state.get("display_names")
+            if isinstance(names, dict) and name in names:
+                names[new] = names.pop(name)
+            save(self.manager, data)
+            self.events.add(f"Renamed reasoning profile {name} to {new}")
+
+    async def delete_profile(self, name):
+        async with self.manager._request_lock:
+            data = document(self.manager)
+            section = data.get("auto_compact")
+            if not isinstance(section, dict) or name not in section:
+                raise ValueError("Unknown profile.")
+            section.pop(name)
+            state = data.setdefault("dashboard_state", {})
+            names = state.get("display_names") if isinstance(state.get("display_names"), dict) else {}
+            names.pop(name, None)
+            save(self.manager, data)
+            self.events.add("Deleted reasoning profile " + name)
+
+    async def set_display_name(self, name, value):
+        if value:
+            validate_profile_name(value, self.manager)
+        async with self.manager._request_lock:
+            data = document(self.manager)
+            if name not in LEGACY and name not in profiles_config(self.manager):
+                raise ValueError("Unknown profile.")
+            state = data.setdefault("dashboard_state", {})
+            names = state.get("display_names")
+            if not isinstance(names, dict):
+                names = state["display_names"] = {}
+            if value:
+                names[name] = value
+            else:
+                names.pop(name, None)
+            save(self.manager, data)
+            self.events.add(
+                ("Set display name for " if value else "Cleared display name for ") + name
+            )
 
     def restore(self):
         data = document(self.manager)
@@ -445,7 +562,27 @@ class Control:
                     (key for key, value in data.items() if value is section), None
                 )
                 if field == "model_id":
-                    owner = f"auto_compact.layers[{section['name']}]"
+                    profile = next(
+                        (k for k, v in (data.get("auto_compact") or {}).items()
+                         if isinstance(v, dict) and section in (v.get("layers") or [])),
+                        None,
+                    )
+                    owner = (
+                        f"auto_compact.{profile}.layers[{section['name']}]"
+                        if profile and profile not in LEGACY
+                        else f"auto_compact.layers[{section['name']}]"
+                    )
+                elif owner is None and field in ("compaction_model_id", "execution_model_id"):
+                    profile = next(
+                        (k for k, v in (data.get("auto_compact") or {}).items()
+                         if v is section),
+                        None,
+                    )
+                    owner = (
+                        f"auto_compact.{profile}"
+                        if profile and profile not in LEGACY
+                        else "auto_compact"
+                    )
                 if owner is None:
                     alias = next(
                         (key for key, value in routes.items() if value is section), None
@@ -576,11 +713,23 @@ class Control:
             )
             for name in self.original
         }
+        names = display_names(self.manager)
+        profiles = {}
+        for profile in profiles_config(self.manager):
+            config = profile_config(self.manager, profile)
+            profiles[profile] = dict(
+                display_name=names.get(profile) or config.display_name or profile,
+                custom=profile in self.profile_saved,
+                built_in=profile in LEGACY,
+                layers=len(config.layers),
+                execution_model_id=config.execution_model_id,
+            )
         return dict(
             slots=slots,
             image=self.images.snapshot(),
             max_reasoning_layers=MAX_REASONING_LAYERS,
             auto_compact=settings(self.manager)[0].model_dump(),
+            profiles=profiles,
             text_models=text_models(self.manager),
             key_rotated=bool(self.manager.api_digest),
             **(inventory or self.inventory()),
