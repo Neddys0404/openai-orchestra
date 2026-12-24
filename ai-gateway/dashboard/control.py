@@ -716,14 +716,26 @@ class Control:
         names = display_names(self.manager)
         profiles = {}
         for profile in profiles_config(self.manager):
-            config = profile_config(self.manager, profile)
-            profiles[profile] = dict(
-                display_name=names.get(profile) or config.display_name or profile,
-                custom=profile in self.profile_saved,
-                built_in=profile in LEGACY,
-                layers=len(config.layers),
-                execution_model_id=config.execution_model_id,
-            )
+            try:
+                config = profile_config(self.manager, profile)
+                entry = dict(
+                    display_name=names.get(profile) or config.display_name or profile,
+                    custom=profile in self.profile_saved,
+                    built_in=profile in LEGACY,
+                    layers=len(config.layers),
+                    execution_model_id=config.execution_model_id,
+                )
+            except Exception:
+                # One invalid profile must not break the whole dashboard state.
+                entry = dict(
+                    display_name=names.get(profile) or profile,
+                    custom=profile in self.profile_saved,
+                    built_in=profile in LEGACY,
+                    layers=0,
+                    execution_model_id=None,
+                    error="Invalid profile settings",
+                )
+            profiles[profile] = entry
         return dict(
             slots=slots,
             image=self.images.snapshot(),
