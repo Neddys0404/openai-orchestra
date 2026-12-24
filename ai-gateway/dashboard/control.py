@@ -787,6 +787,12 @@ class Control:
         }
         profiles = {}
         for profile in profiles_config(self.manager):
+            # An image-generation ID is a dedicated route that only serves
+            # image generation. If a profile shares its name the engine would
+            # route clients to the image runtime, so never show it as an
+            # editable auto mode (creation of such names is blocked too).
+            if profile not in LEGACY and profile in image_ids:
+                continue
             try:
                 config = profile_config(self.manager, profile)
                 entry = dict(

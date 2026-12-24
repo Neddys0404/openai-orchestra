@@ -1419,6 +1419,38 @@ class NamedProfileTests(unittest.IsolatedAsyncioTestCase):
         r = await self.post("hi", model="Broken")
         self.assertEqual(r.status_code, 400)
 
+    async def test_image_id_shadowed_by_profile_is_not_advertised(self):
+        # The image runtime ID is the model's dedicated image route. A named
+        # auto mode that shares the name serves the pipeline, so /v1/models
+        # must advertise exactly one entry for it and it must be the profile.
+        self.config["image_generation"] = dict(
+            self.images, enabled=True, aliases=["gpt-image-1"]
+        )
+        self.config["auto_compact"]["image_gen"] = dict(
+            self.auto, execution_model_id="fast"
+        )
+        result = await self.client.get("/v1/models")
+        self.assertEqual(result.status_code, 200)
+        ids = [model["id"] for model in result.json()["data"]]
+        self.assertEqual(ids.count("image_gen"), 1)
+        self.assertEqual(
+            next(m["owned_by"] for m in result.json()["data"] if m["id"] == "image_gen"),
+            "ai-gateway",
+        )
+        # The unshadowed alias is still advertised as an image route.
+        self.assertIn("gpt-image-1", ids)
+
+    async def test_named_profiles_are_advertised_but_broken_ones_are_not(self):
+        # profiles_config() only treats dict-valued nested sections as named
+        # profiles, so a broken profile with a non-dict value is not advertised
+        # (and not a profile at all).
+        self.config["auto_compact"]["Broken"] = "not-a-profile"
+        result = await self.client.get("/v1/models")
+        ids = [model["id"] for model in result.json()["data"]]
+        self.assertIn("Software Engineer", ids)
+        self.assertIn("auto", ids)
+        self.assertNotIn("Broken", ids)
+
     async def test_rename_via_router_display(self):
         from managers.router_manager import RouterManager
 

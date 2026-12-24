@@ -10,10 +10,12 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import yaml
 
+from dashboard.config import document, save
 from dashboard.control import Control, Profile
 from dashboard.library import catalog, source
 from dashboard.server import create_site
 from managers.model_manager import ModelManager
+from managers.router_manager import profiles_config
 
 
 class DashboardTests(unittest.IsolatedAsyncioTestCase):
@@ -564,6 +566,17 @@ class DashboardTests(unittest.IsolatedAsyncioTestCase):
             "/api/profiles", json={"name": "gpt-image-1"}, headers=self.headers
         )
         self.assertEqual(result.status_code, 409)
+        # A pre-existing profile that shares an image route's name (created
+        # before the guard existed) must not render as an editable auto mode.
+        data = document(self.manager)
+        data.setdefault("auto_compact", {})["image_gen"] = {
+            "compaction_model_id": "classifier",
+            "execution_model_id": "chat",
+            "layers": [],
+        }
+        save(self.manager, data)
+        self.assertIn("image_gen", profiles_config(self.manager))
+        self.assertNotIn("image_gen", self.control.snapshot()["profiles"])
 
     async def test_singular_model_id_cannot_shadow_auto_mode(self):
         # Renaming a singular model ID onto an existing auto-mode name would

@@ -21,7 +21,7 @@ from api.images import ImageResult
 from llm.client import UpstreamClient
 from llm.orchestration import Chat
 from managers.model_manager import model_manager
-from managers.router_manager import RouterManager
+from managers.router_manager import LEGACY, RouterManager, profile_config, profiles_config
 from managers.session_manager import SessionManager
 
 from .models import ChatCompletionRequest, CompletionRequest
@@ -480,11 +480,15 @@ async def list_models(request: Request):
     aliases = image_config.get("aliases", [])
     if isinstance(aliases, list):
         image_ids.extend(aliases)
+    # A named auto mode owns its name: the pipeline must serve it, not the image
+    # route. Only advertise image IDs that no auto-mode profile shadows.
+    profiles = set(profiles_config(model_manager))
     if image_config.get("enabled"):
         for image_id in image_ids:
             if (
                 isinstance(image_id, str)
                 and image_id
+                and image_id not in profiles
                 and not any(model["id"] == image_id for model in models)
             ):
                 models.append(
@@ -492,4 +496,24 @@ async def list_models(request: Request):
                 )
 
     models.append({"id": "auto", "object": "model", "owned_by": "ai-gateway"})
+    # Named auto modes are complete pipelines selectable by their name, so
+    # advertise them like any other client-facing model ID. Broken profiles
+    # would fail at request time, so skip anything profile_config() rejects.
+    known = {model["id"] for model in models}
+    registered = set(model_manager.registry.names())
+    for profile in profiles_config(model_manager):
+        if profile in LEGACY or profile in known:
+            continue
+        try:
+            config = profile_config(model_manager, profile)
+        except Exception:
+            continue
+        # A profile pointing at an unregistered model would fail every request.
+        if config.execution_model_id not in registered or (
+            config.compaction_model_id
+            and config.compaction_model_id not in registered
+        ):
+            continue
+        models.append({"id": profile, "object": "model", "owned_by": "ai-gateway"})
+        known.add(profile)
     return {"object": "list", "data": models}

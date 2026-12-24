@@ -108,13 +108,23 @@ def profile_config(manager, name):
     if not isinstance(section, dict):
         section = {}
     layers = section.get("layers") if isinstance(section.get("layers"), list) else []
-    # Flat settings belong to the default profile only; nested dicts are other profiles.
+    # Flat settings belong to the default profile only; nested dicts are other
+    # profiles. Unknown flat keys are ignored so one malformed entry cannot
+    # break validation for every other profile.
     merged = {
         key: value
         for key, value in base.items()
-        if key != name and not isinstance(value, dict)
+        if key != name
+        and not isinstance(value, dict)
+        and key in AutoCompact.model_fields
     }
-    merged.update({key: value for key, value in section.items() if key != "layers"})
+    merged.update(
+        {
+            key: value
+            for key, value in section.items()
+            if key != "layers" and key in AutoCompact.model_fields
+        }
+    )
     merged["layers"] = layers
     if name not in LEGACY and name in base:
         # Named profiles never inherit the default profile's display name.
