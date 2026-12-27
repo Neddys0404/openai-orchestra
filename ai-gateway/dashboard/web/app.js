@@ -677,6 +677,11 @@ async function fillModeEditor() {
   for (const field of fields) {
     if (field.closest("fieldset") || !field.name || field.name === "display" || field.name === "modeid") continue;
     if (field.name.endsWith("_model_id")) field.replaceChildren(...options());
+    if (field.name === "milestone_model_id" || field.name === "verifier_model_id") {
+      field.prepend(new Option(field.name === "milestone_model_id" ? "Last layer or execution model" : "Execution model", ""));
+      field.value = config[field.name] ?? "";
+      continue;
+    }
     if (field.type === "checkbox") field.checked = config[field.name];
     else field.value = config[field.name];
   }

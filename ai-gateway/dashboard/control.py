@@ -36,6 +36,7 @@ from .config import document, save
 from .library import Downloads, catalog
 from .settings import ImageParameters, ImageSettings
 
+PROFILE_MODEL_FIELDS = ("compaction_model_id", "execution_model_id", "milestone_model_id", "verifier_model_id")
 PROFILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_. -]{0,63}")
 
 
@@ -183,6 +184,7 @@ class Control:
         if (
             params.execution_model_id not in names
             or params.compaction_model_id not in names
+            or any(mid is not None and mid not in names for mid in (params.milestone_model_id, params.verifier_model_id))
             or any(layer.model_id not in names for layer in params.layers)
         ):
             raise ValueError("Select registered text models.")
@@ -196,7 +198,8 @@ class Control:
             section = {}
         if profile in (None, "auto"):
             # Legacy layout: keep the default profile flat at the top level.
-            section.pop("display_name", None)
+            for field in ("display_name", "milestone_model_id", "verifier_model_id"):
+                section.pop(field, None)
             data["auto_compact"] = {**section, **values}
         else:
             if profile not in profiles_config(self.manager):
@@ -369,7 +372,7 @@ class Control:
     @staticmethod
     def references(data, name):
         for section, fields in {
-            "auto_compact": ("compaction_model_id", "execution_model_id"),
+            "auto_compact": PROFILE_MODEL_FIELDS,
             "gateway": ("classifier_model",),
         }.items():
             for field in fields:
@@ -378,7 +381,7 @@ class Control:
         base = data.get("auto_compact", {})
         for config in [base, *(v for v in base.values() if isinstance(v, dict))]:
             if config is not base:
-                for field in ("compaction_model_id", "execution_model_id"):
+                for field in PROFILE_MODEL_FIELDS:
                     if config.get(field) == name:
                         yield config, field
             for layer in config.get("layers", []):
@@ -644,7 +647,7 @@ class Control:
                         if profile and profile not in LEGACY
                         else f"auto_compact.layers[{section['name']}]"
                     )
-                elif owner is None and field in ("compaction_model_id", "execution_model_id"):
+                elif owner is None and field in PROFILE_MODEL_FIELDS:
                     # Only flat settings belong to the built-in profile; nested
                     # sections are named auto modes whose IDs must also block
                     # a model rename (resolve_model never sees them).

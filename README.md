@@ -2,7 +2,7 @@
 
 OpenAI Orchestra gives clients one OpenAI-compatible API for local **llama.cpp**, local **Basalt** and **remote** models. Clients can choose a model directly or use Auto Compact Mode with up to 16 optional reasoning layers before a fixed execution model. Orchestra starts managed servers on demand, queues requests and releases GPU resources when switching models or generating images.
 
-[Quick start](#quick-start) · [Dashboard](#model-dashboard) · [Engine selection](#choose-an-engine-in-configyaml) · [Auto Compact](#auto-compact-mode-and-migration) · [Vision compaction](#image-descriptions-for-auto) · [Reasoning layers](#reasoning-layers) · [Reasoning profiles](#multiple-auto-modes-reasoning-profiles) · [Routing](#switch-engines-without-changing-clients) · [Basalt installation](#install-basalt-and-qwen4) · [API](#use-the-api) · [Images](#image-generation) · [Docker](#docker) · [Services](#persistent-services) · [Troubleshooting](#troubleshooting)
+[Quick start](#quick-start) · [Dashboard](#model-dashboard) · [Engine selection](#choose-an-engine-in-configyaml) · [Auto Compact](#auto-compact-mode-and-migration) · [Vision compaction](#image-descriptions-for-auto) · [Reasoning layers](#reasoning-layers) · [Reasoning profiles](#multiple-auto-modes-reasoning-profiles) · [Workflow reviews](#tool-workflow-and-verification) · [Routing](#switch-engines-without-changing-clients) · [Basalt installation](#install-basalt-and-qwen4) · [API](#use-the-api) · [Images](#image-generation) · [Docker](#docker) · [Services](#persistent-services) · [Troubleshooting](#troubleshooting)
 
 ## Quick start
 
@@ -109,7 +109,7 @@ Enable **Keep model loaded** and click **Save & load** to keep that ID in memory
 
 Expand **Gateway API key** independently on **Settings**. Collapsing a section keeps edits in the form. Save each section before leaving the page.
 
-Auto Compact settings, reasoning layers and image generation live on the dedicated **Reasoning** page. See [Multiple reasoning profiles](#multiple-reasoning-profiles) for named profiles with per-role reasoning layers.
+Auto Compact settings, reasoning layers and image generation live on the dedicated **Reasoning** page. See [Multiple reasoning profiles](#multiple-auto-modes-reasoning-profiles) for named profiles with per-role reasoning layers.
 
 **Gateway API key** controls API clients on port 8000. Generate a random key or enter and confirm 24–256 printable ASCII characters without spaces. Copy it to your password manager before clicking **Change API key**. The previous key stops working for new requests immediately. The dashboard key, upstream credentials and YAML stay unchanged. Signed image links using the gateway key expire on rotation unless you set a separate `signed_url_secret`.
 
@@ -330,7 +330,31 @@ For example, add this list inside the existing `auto_compact` section, replacing
 
 Try the three-layer [balanced](reasoning-presets/balanced.yaml), [quality](reasoning-presets/quality.yaml) or [speed](reasoning-presets/speed.yaml) preset, or use [five-layer review](reasoning-presets/review-five.yaml) to separate research planning and future improvements. These are starting points. Replace `fast` and `coder` with registered text model IDs. Merge the settings into your existing `auto_compact` section, keeping your image settings and custom compaction prompt.
 
-All layers run before execution. For a separate check of a completed answer, use the [manual verification prompt](reasoning-presets/verify-answer.txt) in a fresh chat with the request, response and supporting evidence.
+Initial reasoning layers run before execution. Enable [workflow reviews](#tool-workflow-and-verification) for automatic checks during and after execution. For a separate check of a completed answer, use the [manual verification prompt](reasoning-presets/verify-answer.txt) in a fresh chat with the request, response and supporting evidence.
+
+### Tool workflow and verification
+
+In **Reasoning**, select an auto mode, open **Tool workflow and verification**, then **Save mode settings**. Each switch is independent and defaults to off. Only explicit `auto` and named modes with one response choice use these features. A new mode copies the saved default settings. Existing named modes without workflow keys keep the features off.
+
+For example, merge these fields into the selected mode's mapping under `auto_compact`. Use your registered text model IDs. The example keeps milestone reviews on the last layer's model and selects a separate verifier.
+
+```yaml
+persist_brief: true
+review_milestones: true
+milestone_model_id: null
+verify_final: true
+verifier_model_id: fast
+correction_attempts: 1
+review_timeout_seconds: 180
+```
+
+- **Keep the brief** carries the last successful layer's advice into subsequent tool returns without rerunning the initial layers. Put the consolidating reviewer last. With no successful layer there is no brief to retain. Keep the same mode, credentials, user message and tool call IDs across requests. Clients using `X-Session-ID` should keep it stable and unique per conversation. Without a session ID, replay the original user content. A new user turn starts a new plan.
+- **Review milestones** runs once per request ending in client tool results, including research, edits, tests and errors. It also runs before resuming from internal image generation. The reviewer gets the last layer's criteria when configured and provides next steps. It defaults to that layer's model or the execution model. The gateway uses tool returns as checkpoints, so a long task may trigger many reviews.
+- **Verify final text** checks a completed plain-text draft in a separate model call. By default this uses the execution model. Choose a different verifier for a second model's assessment. Pending tool calls, refusals, truncated turns and structured response formats bypass verification. The execution model can revise the text zero, one or two times. Each revision is checked again. A rejected draft at the limit is marked unverified. Reviews and corrections never dispatch tools, rerun image jobs or change files. They cannot prove that tests ran or inspect rendered pixels.
+
+**Context and privacy.** The in-memory brief cache holds up to 256 pending call entries for up to one hour, with lazy eviction. Restarting the process or changing the mode settings invalidates reuse. Review models can receive up to 12,000 characters of the request, 6,000 of the brief, the last 2,000 characters of each of six recent tool results, up to three image descriptions and the draft. Remote reviewers receive that data outside the gateway. Internal image milestones report the generated count. Reviewers have no independent browser or filesystem access.
+
+**Latency and fallback.** Brief retention and final verification buffer streaming responses and send keepalives while waiting. Model switching and rechecking corrections can add significant time. The review timeout applies per call. With fallback enabled, a failed milestone is skipped and a failed verifier leaves the original answer available. With fallback disabled, review failures return HTTP 502 or a stream error. Check **Logs** for `Workflow brief restored`, `Workflow milestone`, `Workflow revision requested` and `Workflow verified`. Treat a missing verification event as unconfirmed.
 
 ### Multiple auto modes (reasoning profiles)
 

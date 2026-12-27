@@ -454,6 +454,21 @@ class DashboardTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("chat", manager.config["dashboard_state"]["originals"])
 
 
+    async def test_workflow_settings_by_mode(self):
+        await self.client.post("/api/profiles", json={"name":"Dev"}, headers=self.headers)
+        params = dict(compaction_model_id="chat", execution_model_id="chat",
+                      persist_brief=True, review_milestones=True, verify_final=True,
+                      milestone_model_id="classifier", verifier_model_id="remote", correction_attempts=2)
+        for invalid in (dict(correction_attempts=3),dict(verifier_model_id="missing")):
+            r = await self.client.put("/api/auto-compact?profile=Dev", json={**params,**invalid}, headers=self.headers)
+            self.assertIn(r.status_code, (409,422))
+        r = await self.client.put("/api/auto-compact?profile=Dev", json=params, headers=self.headers)
+        self.assertEqual(r.status_code,200)
+        self.assertFalse(self.control.snapshot()["auto_compact"]["persist_brief"])
+        cfg = ModelManager(self.config).config["auto_compact"]["Dev"]
+        for k,v in params.items():
+            self.assertEqual(cfg[k],v)
+
     async def test_profile_clone_and_atomic_creation(self):
         data = document(self.manager)
         data["routes"] = {"image_gen": {"model": "paint"}, "chat": {"model": "chat"}}

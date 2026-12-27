@@ -268,6 +268,17 @@
                 <label class="check">Debug logging<input type="checkbox" name="debug_logging" /></label>
                 <label class="check wide">Fallback to original prompt and skip failed layers<input type="checkbox" name="fallback_to_original" /></label>
               </div>
+              <h3>Tool workflow and verification</h3>
+              <p>Optional for this mode. Reviewers receive request text and recent tool results. A remote reviewer receives that data outside the gateway. Brief retention and final verification buffer streaming replies.</p>
+              <div class="fields">
+                <label class="check wide">Keep the last successful layer brief across tool calls<input type="checkbox" name="persist_brief" /></label>
+                <label class="check wide">Review each tool result batch and image continuation<input type="checkbox" name="review_milestones" /></label>
+                <label>Milestone reviewer<select name="milestone_model_id"></select></label>
+                <label class="check wide">Verify final text before delivery<input type="checkbox" name="verify_final" /></label>
+                <label>Final verifier<select name="verifier_model_id"></select></label>
+                <label>Maximum text corrections (0 reviews only)<input type="number" min="0" max="2" name="correction_attempts" required /></label>
+                <label>Timeout per review or correction (s)<input type="number" min="0.01" max="86400" step="any" name="review_timeout_seconds" required /></label>
+              </div>
               <h3>Reasoning layers</h3>
               <p>
                 Layers run in order after the compaction decision, before the execution model answers.

@@ -98,6 +98,145 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
     def body(self):
         return self.infer.await_args.args[1]
 
+    async def test_workflow_brief_survives_two_tool_returns(self):
+        self.images["enabled"] = False
+        self.auto.update(
+            enabled=False,
+            persist_brief=True,
+            layers=[dict(name="Review", model_id="small", system_prompt="review")],
+        )
+
+        def pending(uid):
+            return answer(
+                None,
+                tool_calls=[
+                    dict(
+                        id=uid,
+                        type="function",
+                        function=dict(name="read", arguments="{}"),
+                    )
+                ],
+            )
+
+        self.infer.side_effect = [
+            answer("check totals"),
+            pending("first"),
+            pending("second"),
+            answer("done"),
+            answer("other"),
+        ]
+        messages = [dict(role="user", content="build")]
+        first = await self.post("", model="auto", messages=messages)
+        messages.extend(
+            [
+                first.json()["choices"][0]["message"],
+                dict(role="tool", content="42", tool_call_id="first"),
+            ]
+        )
+        second = await self.post("", model="auto", messages=messages)
+        self.assertIn("check totals", str(self.body))
+        messages.extend(
+            [
+                second.json()["choices"][0]["message"],
+                dict(role="tool", content="43", tool_call_id="second"),
+            ]
+        )
+        await self.post("", model="auto", messages=messages)
+        self.assertIn("check totals", str(self.body))
+        messages[0]["content"] = "another request"
+        await self.post("", model="auto", messages=messages)
+        self.assertNotIn("check totals", str(self.body))
+
+    async def test_workflow_verification_buffers_and_corrects(self):
+        self.images["enabled"] = False
+        self.auto.update(enabled=False, verify_final=True, verifier_model_id="small")
+        self.infer.side_effect = [
+            answer("wrong draft"),
+            answer("REVISE fix totals"),
+            answer("corrected"),
+            answer("PASS"),
+        ]
+        r = await self.post("add", model="auto", stream=True)
+        self.assertIn("corrected", r.text)
+        self.assertNotIn("wrong draft", r.text)
+        self.assertIn("[DONE]", r.text)
+        self.assertEqual(
+            [c.args[1]["model"] for c in self.infer.await_args_list],
+            ["big", "small", "big", "small"],
+        )
+        self.assertNotIn("tools", self.infer.await_args_list[2].args[1])
+
+    async def test_workflow_correction_limit_and_direct_bypass(self):
+        self.images["enabled"] = False
+        self.auto.update(verify_final=True, correction_attempts=0)
+        self.infer.side_effect = [
+            answer("draft"),
+            answer("REVISE check"),
+            answer("direct"),
+        ]
+        r = await self.post("hi", model="auto")
+        self.assertIn("unverified", r.text)
+        await self.post("hi", model="big")
+        self.assertEqual(self.infer.await_count, 3)
+
+    async def test_workflow_image_milestone_no_replay(self):
+        self.auto.update(enabled=False, review_milestones=True, verify_final=True)
+        self.infer.side_effect = [
+            answer(None, tool_calls=[call(prompt="hero", continue_text=True)]),
+            answer("finish the site"),
+            answer("built"),
+            answer("REVISE missing tests"),
+            answer("tests pending"),
+            answer("PASS"),
+        ]
+        r = await self.post("create", model="auto")
+        self.assertIn("finish the site", str(self.infer.await_args_list[2].args[1]))
+        self.assertIn(URL, r.text)
+        self.assertIn("tests pending", r.text)
+        self.paint.assert_awaited_once()
+
+    async def test_workflow_client_milestone_and_pending_calls(self):
+        self.images["enabled"] = False
+        self.auto.update(
+            review_milestones=True, verify_final=True, milestone_model_id="small"
+        )
+        self.infer.side_effect = [
+            answer("fix build"),
+            answer(
+                None,
+                tool_calls=[
+                    dict(id="next", function=dict(name="edit", arguments="{}"))
+                ],
+            ),
+        ]
+        r = await self.post(
+            "",
+            model="auto",
+            messages=[
+                dict(role="user", content="build"),
+                dict(role="tool", content="compiler failed", tool_call_id="x"),
+            ],
+        )
+        self.assertIn("compiler failed", str(self.infer.await_args_list[0].args[1]))
+        self.assertIn("fix build", str(self.body))
+        self.assertIn("next", r.text)
+        self.assertEqual(self.infer.await_count, 2)
+
+    async def test_workflow_invalid_verdict_and_structured_bypass(self):
+        self.images["enabled"] = False
+        self.auto.update(enabled=False, verify_final=True)
+        self.infer.side_effect = [
+            answer("draft"), answer("unclear"), answer("draft"), answer("unclear"),
+            answer('{"valid":true}'),
+        ]
+        r = await self.post("hi", model="auto")
+        self.assertEqual(r.json()["choices"][0]["message"]["content"], "draft")
+        self.auto["fallback_to_original"] = False
+        self.assertEqual((await self.post("hi", model="auto")).status_code, 502)
+        r = await self.post("hi", model="auto", response_format={"type":"json_object"})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.infer.await_count, 5)
+
     async def test_vision_before_layers(self):
         self.images["enabled"] = False
         self.auto.update(
@@ -1416,6 +1555,28 @@ class NamedProfileTests(unittest.IsolatedAsyncioTestCase):
             })
         self.assertEqual(response.headers["X-Model-Route"], "Software Engineer")
         self.assertIn("[DONE]", response.text)
+
+    async def test_named_workflow_isolation(self):
+        mode = self.config["auto_compact"]["Software Engineer"]
+        mode.update(persist_brief=True, review_milestones=True, verify_final=True,
+                    verifier_model_id="big", milestone_model_id="small")
+        tool = dict(id="read1", type="function", function=dict(name="read", arguments="{}"))
+        self.infer.side_effect = [
+            answer("plan"), answer("review brief"), answer(None, tool_calls=[tool]),
+            answer("default"), answer("check files"), answer("done"), answer("PASS"),
+        ]
+        first = await self.post("hi", model="Software Engineer")
+        history = [dict(role="user", content="hi"), first.json()["choices"][0]["message"],
+                   dict(role="tool", content="results", tool_call_id="read1")]
+        for name in ("auto", "Software Engineer"):
+            r = await self.client.post("/v1/chat/completions", json=dict(model=name, messages=history))
+            self.assertEqual(r.status_code, 200)
+        inputs = [c.args[1] for c in self.infer.await_args_list]
+        self.assertNotIn("review brief", str(inputs[3]))
+        self.assertIn("review brief", str(inputs[5]))
+        self.assertIn("check files", str(inputs[5]))
+        self.assertEqual([x["model"] for x in inputs[-3:]], ["small", "fast", "big"])
+        self.assertEqual(r.json()["choices"][0]["message"]["content"], "done")
 
     async def test_named_profile_runs_its_own_layers(self):
         r = await self.post("design a rate limiter", model="Software Engineer")

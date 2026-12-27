@@ -44,7 +44,17 @@ class ReasoningLayer(BaseModel):
     seed: int | None = None
 
 
-class AutoCompact(Options):
+class WorkflowOptions(BaseModel):
+    persist_brief: bool = False
+    review_milestones: bool = False
+    milestone_model_id: str | None = None
+    verify_final: bool = False
+    verifier_model_id: str | None = None
+    correction_attempts: int = Field(1, ge=0, le=2)
+    review_timeout_seconds: float = Field(180, gt=0, le=86400)
+
+
+class AutoCompact(Options, WorkflowOptions):
     display_name: str | None = Field(None, min_length=1, max_length=64)
     image_to_text: bool = False
     layers: list[ReasoningLayer] = Field(default_factory=list, max_length=MAX_REASONING_LAYERS)
@@ -100,7 +110,7 @@ def profile_config(manager, name):
         raise ValueError("Unknown reasoning profile.")
     values = {
         key: value for key, value in manager.config["auto_compact"].items()
-        if key in AutoCompact.model_fields and key not in ("layers", "display_name")
+        if key in AutoCompact.model_fields and key not in ("layers", "display_name") and key not in WorkflowOptions.model_fields
         and not isinstance(value, dict)
     }
     values.update(manager.config["auto_compact"][name])

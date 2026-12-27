@@ -220,6 +220,7 @@ async def _result(chat, session_id, original):
         )
     elif chat.mode:
         reply = await chat.execute()
+        await chat.workflow.finish(reply)
         if chat.images:
             message = reply["choices"][0]["message"]
             message["content"] = _image_chat_content(
@@ -233,6 +234,7 @@ async def _result(chat, session_id, original):
             )
     else:
         reply = await chat.infer(chat.name, chat.payload)
+        await chat.workflow.finish(reply)
     if session_id:
         await session_manager.save(
             session_id, original + [c["message"] for c in reply["choices"]]
@@ -370,7 +372,7 @@ async def chat_completions(request: Request, response: Response):
         logger.info("Selected %s via %s", model_name, label)
         response.headers["X-Model-Route"] = route
         if body.stream:
-            if chat.dedicated or chat.mode:
+            if chat.dedicated or chat.mode or chat.workflow.buffer:
                 iterator = _buffered_stream(chat, session_id, original)
             else:
                 model = model_manager.registry.get(model_name)

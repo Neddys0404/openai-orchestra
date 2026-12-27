@@ -18,13 +18,21 @@ gateway:
   require_api_key: true
 
 auto_compact:
+  # Optional per-mode workflow controls. Reviewers see recent tool output.
+  persist_brief: false
+  review_milestones: false
+  milestone_model_id: null  # Last layer, otherwise execution model
+  verify_final: false
+  verifier_model_id: null  # Execution model in a separate call
+  correction_attempts: 1   # 0 (check only), 1 or 2
+  review_timeout_seconds: 180
   image_to_text: false  # Requires vision on compaction_model_id
   enabled: true
   compaction_model_id: classifier
   execution_model_id: chat
   # Optional display name shown in the dashboard and logs for the default profile.
   # display_name: "General Advisor"
-  # Only explicit model "auto" runs these 0–16 layers, even if compaction skips.
+  # Explicit auto modes run their own 0–16 layers, even if compaction skips.
   # Switching model IDs can drastically increase latency. Replace [] to enable.
   layers: []
   #   - name: Planner
