@@ -52,39 +52,13 @@ RUN cmake -B build \
 
 
 # ============================================================
-# Build stable-diffusion.cpp with CUDA support
-# ============================================================
+ENV PATH="/opt/llama.cpp/build/bin:${PATH}"
 
-WORKDIR /opt
-
-RUN git clone --recurse-submodules https://github.com/leejet/stable-diffusion.cpp.git
-
-WORKDIR /opt/stable-diffusion.cpp
-
-RUN cmake -B build \
-    -DGGML_CUDA=ON \
-    -DCMAKE_BUILD_TYPE=Release \
-    -G Ninja \
-    -DCMAKE_CUDA_ARCHITECTURES=120 \
-    -DCMAKE_EXE_LINKER_FLAGS="-L${CUDA_STUB_DIR} -Wl,-rpath-link,${CUDA_STUB_DIR}" \
-    -DCMAKE_SHARED_LINKER_FLAGS="-L${CUDA_STUB_DIR} -Wl,-rpath-link,${CUDA_STUB_DIR}" \
-    && cmake --build build --config Release -j$(nproc)
-
-
-# ============================================================
-# Make llama.cpp and sd-cli executables available system-wide
-# ============================================================
-
-ENV PATH="/opt/llama.cpp/build/bin:/opt/stable-diffusion.cpp/build/bin:${PATH}"
-
-
-# ============================================================
 # AI Gateway
 # ============================================================
 
 WORKDIR /app
 
-RUN mkdir -p /app/ImageGen
 
 COPY ai-gateway/requirements.txt .
 

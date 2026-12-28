@@ -43,7 +43,7 @@ class AttachmentPart(BaseModel):
     @field_validator("type")
     @classmethod
     def other_type(cls, value):
-        if value in {"text","image_url","video_url"}:
+        if value in {"text", "image_url", "video_url"}:
             raise ValueError("Invalid content part")
         return value
 
@@ -66,7 +66,10 @@ class Message(BaseModel):
 
 class ChatCompletionRequest(BaseModel):
     model_config = ConfigDict(extra="allow")
-    model: Optional[str] = Field(None, description="Use 'auto' for Auto Compact Mode with optional reasoning layers, or select a model directly.")
+    model: Optional[str] = Field(
+        None,
+        description="Use 'auto' for Auto Compact Mode with optional reasoning layers, or select a model directly.",
+    )
     messages: List[Message] = Field(..., min_items=1)
     tools: list[Any] | None = None
     tool_choice: str | dict[str, Any] | None = None
@@ -80,12 +83,6 @@ class ChatCompletionRequest(BaseModel):
     max_tokens: int | None = None
     presence_penalty: float | None = None
     frequency_penalty: float | None = None
-
-    # Gateway-only chat output preference.
-    image_response_format: Literal["inline", "markdown", "url"] = "inline"
-
-    # Optional image size
-    size: str | None = None
 
     @field_validator("n")
     @classmethod
@@ -110,19 +107,4 @@ class CompletionRequest(BaseModel):
     def _positive_n(cls, v: int | None):
         if v is not None and v <= 0:
             raise ValueError("n must be positive")
-        return v
-
-
-class ImageGenerationRequest(BaseModel):
-    seed: int | None = Field(None, strict=True, ge=-1, le=2147483647)
-    prompt: str = Field(..., min_length=1)
-    n: int = 1
-    size: str | None = None
-    response_format: str = "b64_json"
-
-    @field_validator("n")
-    @classmethod
-    def _image_n(cls, v: int):
-        if v != 1:
-            raise ValueError("Only n=1 is supported for image generation.")
         return v

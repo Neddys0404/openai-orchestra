@@ -31,7 +31,6 @@ ENV PATH="/opt/llama.cpp/build/bin:${PATH}"
 
 # AI Gateway
 WORKDIR /app
-RUN mkdir -p /app/ImageGen
 COPY ai-gateway/requirements.txt .
 RUN pip3 install --no-cache-dir --break-system-packages -r requirements.txt
 COPY ai-gateway/ .

@@ -34,10 +34,9 @@ class Workflow:
         self.cfg = chat.auto
         self.log = log
         self.brief = ""
-        self.image_count = 0
         self.visual_notes = []
         self.enabled = bool(
-            chat.profile and not chat.dedicated and (chat.payload.get("n") or 1) == 1
+            chat.profile and (chat.payload.get("n") or 1) == 1
         )
         self.buffer = self.enabled and (self.cfg.persist_brief or self.cfg.verify_final)
         self.turn = []
@@ -129,7 +128,6 @@ class Workflow:
             request=self.task[:12000],
             brief=self.brief[:6000],
             recent_results=results[-6:],
-            generated_images=self.image_count,
             visual_descriptions=self.visual_notes,
         )
 
@@ -144,7 +142,7 @@ class Workflow:
             ),
             self.cfg.review_timeout_seconds,
         )
-        if not result or "<generate_image" in result:
+        if not result:
             raise ValueError("Invalid review output")
         return result
 

@@ -24,7 +24,6 @@ from managers.router_manager import (
     MAX_REASONING_LAYERS,
     AutoCompact,
     display_names,
-    image_options,
     profile_config,
     profiles_config,
     settings,
@@ -34,34 +33,21 @@ from models.registry import ModelDefinition, ModelRegistry
 
 from .config import document, save
 from .library import Downloads, catalog
-from .settings import ImageParameters, ImageSettings
 
 PROFILE_MODEL_FIELDS = ("compaction_model_id", "execution_model_id", "milestone_model_id", "verifier_model_id")
 PROFILE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_. -]{0,63}")
 
 
 def singular_model_ids(manager):
-    """Every ID clients can address without auto-mode resolution: registered
-    model IDs, route names, and the image-generation runtime IDs (which only
-    serve image generation). Reserved built-ins are always included so a
-    client can never shadow them with a plain model."""
     routes = manager.config.get("routes")
     if not isinstance(routes, dict):
         # The live config may not carry routes; the document always does.
         routes = document(manager).get("routes")
-    image = manager.config.get("image_generation", {})
-    image_ids = {
-        str(value)
-        for value in (image.get("model"), *(image.get("aliases") or []))
-        if value
-    }
     return {
         "auto",
         "gateway",
-        "image_gen",
         *manager.registry.names(),
         *(routes if isinstance(routes, dict) else {}),
-        *image_ids,
     }
 
 
@@ -78,7 +64,7 @@ def validate_profile_name(name, manager, current=None):
     # A singular model ID owns this name: clients would bypass the pipeline.
     if name in singular_model_ids(manager) and current != name:
         raise ValueError(
-            '"' + name + '" is already a singular model ID or image route. '
+            '"' + name + '" is already a singular model ID. '
             "Mode names must differ from every model ID and route name."
         )
     reserved = {
@@ -154,7 +140,6 @@ class Control:
         self.downloads = Downloads(self.root, self.events.add)
         self.created = set()
         self.auto_path = state_dir / "auto_compact.json"
-        self.images = ImageSettings(manager, state_dir)
         self.cfg = manager.config.get("dashboard", {})
         self.original = {
             k: m
@@ -306,15 +291,12 @@ class Control:
                     if profile:
                         self.saved[name] = profile
             return
-        if not any(p.exists() for p in (self.auto_path, self.images.path, self.path)):
+        if not any(p.exists() for p in (self.auto_path, self.path)):
             return
         if self.auto_path.exists() and "auto_compact" not in data:
             data["auto_compact"] = AutoCompact.model_validate_json(
                 self.auto_path.read_text()
             ).model_dump()
-        if self.images.path.exists() and self.images.config.get("enabled"):
-            params = ImageParameters.model_validate(image_options(json.loads(self.images.path.read_text())))
-            self.images.stage(data, params.model_dump(exclude_unset=True))
         files = catalog(self.root)
         if self.path.exists():
             for name, item in json.loads(self.path.read_text()).items():
@@ -443,12 +425,9 @@ class Control:
 
     def validate_name(self, name):
         m = self.manager
-        image = m.config.get("image_generation", {})
         reserved = {
             "auto",
             "gateway",
-            image.get("model"),
-            *image.get("aliases", []),
             *m.config.get("routes", {}),
             *m.models,
         }
@@ -792,22 +771,8 @@ class Control:
             for name in self.original
         }
         names = display_names(self.manager)
-        image = self.manager.config.get("image_generation", {})
-        # Image runtime IDs (model + aliases) are dedicated image-generation
-        # routes; they must never appear as auto modes in the dashboard.
-        image_ids = {
-            str(value)
-            for value in (image.get("model"), *(image.get("aliases") or []))
-            if value
-        }
         profiles = {}
         for profile in profiles_config(self.manager):
-            # An image-generation ID is a dedicated route that only serves
-            # image generation. If a profile shares its name the engine would
-            # route clients to the image runtime, so never show it as an
-            # editable auto mode (creation of such names is blocked too).
-            if profile not in LEGACY and (profile in image_ids or profile == "image_gen"):
-                continue
             try:
                 config = profile_config(self.manager, profile)
                 entry = dict(
@@ -839,12 +804,10 @@ class Control:
             profiles[profile] = entry
         return dict(
             slots=slots,
-            image=self.images.snapshot(),
             max_reasoning_layers=MAX_REASONING_LAYERS,
-            auto_compact=settings(self.manager)[0].model_dump(),
+            auto_compact=settings(self.manager).model_dump(),
             profiles=profiles,
             text_models=text_models(self.manager),
-            image_models=sorted(image_ids),
             key_rotated=bool(self.manager.api_digest),
             **(inventory or self.inventory()),
         )

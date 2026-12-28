@@ -56,7 +56,7 @@ def save(manager, data):
             write(before)
             raise
     manager.config_source = after
-    # Preserve live references used by the router and image generator.
+    # Preserve live references used by the router.
     for key in data:
         if prior.get(key) == data[key]:
             continue

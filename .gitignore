@@ -6,3 +6,5 @@ docker-compose.yml
 !models/.gitkeep
 
 .dashboard-key
+
+.gpu-private/

@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 from managers.model_manager import model_manager
 
 router = APIRouter()
@@ -14,13 +14,4 @@ async def metrics():
 
 @router.get("/readiness")
 async def readiness_check():
-    # Check image backend readiness
-    try:
-        # Import lazily to avoid circular imports at module load time.
-        from tools.image_tools import ImageGenerator
-        image_generator = ImageGenerator(model_manager.config.get("image_generation", {}))
-        image_generator.validate_configuration()
-    except Exception as exc:  # pragma: no cover - defensive
-        raise HTTPException(status_code=503, detail=f"Image backend not ready: {exc}")
-
     return {"status": "ready"}

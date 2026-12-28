@@ -2,7 +2,6 @@
 const $ = (id) => document.getElementById(id),
   all = (q) => document.querySelectorAll(q);
 const paths = {
-  image: "M5 3h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM3 17l5-5 4 4 5-6 4 5M9 8a1 1 0 1 1-2 0 1 1 0 1 1 2 0",
   key: "M14 13a6 6 0 1 0-3-3L3 18v3h4v-3h3v-2zM17 7h.01",
   tune: "M3 7h4m4 0h10M3 17h10m4 0h4M7 4h4v6H7zM13 14h4v6h-4z",
   grid: "M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z",
@@ -545,13 +544,9 @@ function modeBadge(info) {
   return b;
 }
 // Singular model IDs (Overview → Add ID) answer directly and never have an
-// auto-mode profile. Image-generation routes (image_gen and its aliases) only
-// serve image generation, so they never belong in the pipeline list either.
-// A card would appear only for a profile the engine already shadowed over
-// such an ID, which is invalid and confusing, so never show it.
 function autoModeNames() {
   const modes = data.profiles || {};
-  const singular = new Set([...(data.text_models || []), ...(data.image_models || [])]);
+  const singular = new Set([...(data.text_models || [])]);
   return Object.keys(modes).filter(
     (name) => !singular.has(name) && !(modes[name] || {}).error,
   );
@@ -687,39 +682,9 @@ async function fillModeEditor() {
   }
   fillLayers(options, config);
   compactSummary();
-  fillImageSettings();
 }
 function fillSettings() {
   $("keySource").textContent = data.key_rotated ? "Rotated" : "Configured";
-}
-function syncImageControls() {
-  const fields = $("images").elements;
-  const off = !fields.universal.checked;
-  fields.max_images.disabled = off;
-  fields.invocation_mode.disabled = fields.system_prompt.disabled = off;
-  // The direct Images API still uses the runtime and sampling settings.
-}
-$("images").addEventListener("change", syncImageControls);
-function fillImageSettings() {
-  const image = data.image;
-  $("images").hidden = !image;
-  settingStatus("imageStatus", image?.available && image.params.universal);
-  $("imageName").textContent = image?.model || "No image runtime configured";
-  $("imageInfo").textContent = image
-    ? (image.available ? "Image backend configured and available." : "Backend unavailable. Check the executable and model files.")
-    : "Enable image_generation in config.yaml to edit this runtime.";
-  if (!image) return;
-  $("imageModel").replaceChildren(...(image.models || [image.model]).map(name => new Option(name,name)));
-  $("toolCompatibility").textContent = Object.entries(image.compatibility || {}).map(([name, mode]) => name + " · " + mode).join(" | ");
-  $("resetImage").disabled = !image.custom;
-  $("images").elements.sampling_method.replaceChildren(...image.samplers.map((v) => new Option(v, v)));
-  for (const field of $("images").elements) {
-    if (!field.name) continue;
-    const value = image.params[field.name];
-    if (field.type === "checkbox") field.checked = value;
-    else field.value = Array.isArray(value) ? value.join(", ") : (value ?? "");
-  }
-  syncImageControls();
 }
 function formValues(form) {
   const values = {};
@@ -728,15 +693,11 @@ function formValues(form) {
     values[field.name] =
       field.type === "checkbox"
         ? field.checked
-        : field.name === "allowed_sizes"
-          ? field.value.split(",").map((s) => s.trim().toLowerCase())
-          : field.value === ""
-            ? null
-            : field.name === "auto_fit"
-              ? field.value === "true"
-              : field.type === "number"
-                ? Number(field.value)
-                : field.value;
+        : field.value === ""
+          ? null
+          : field.type === "number"
+            ? Number(field.value)
+            : field.value;
   }
   return values;
 }
@@ -747,13 +708,12 @@ function modeNameConflict(name, prior) {
   if (!name || name === prior) return "";
   if (name in (data.profiles || {}))
     return 'An auto mode named "' + name + '" already exists.';
-  if ((data.text_models || []).includes(name) || (data.image_models || []).includes(name))
+  if ((data.text_models || []).includes(name))
     return (
       '"' +
       name +
-      '" is already a singular model ID or image route. Mode names must differ from every model ID and route name.'
+      '" is already a singular model ID. Mode names must differ from every model ID and route name.'
     );
-  if (name === "image_gen") return "This ID is reserved for image generation.";
   if (name === "auto" || name === "gateway")
     return "auto and gateway are reserved built-in names.";
   if (!/^[A-Za-z0-9][A-Za-z0-9_. -]{0,63}$/.test(name))
@@ -856,28 +816,6 @@ $("compact").onsubmit = async (event) => {
     toast(error.message);
   }
 };
-async function saveImage(reset) {
-  if (reset && !confirm("Restore the original image settings?")) return;
-  const values = formValues($("images"));
-  const submit = $("images").querySelector(".primary");
-  submit.disabled = $("resetImage").disabled = true;
-  try {
-    await api("images", reset ? "DELETE" : "PUT", reset ? undefined : values);
-    await refresh(true);
-    fillImageSettings();
-    toast(reset ? "Restored image settings" : "Saved image settings");
-  } catch (error) {
-    toast(error.message);
-  } finally {
-    submit.disabled = false;
-    $("resetImage").disabled = !data.image?.custom;
-  }
-}
-$("images").onsubmit = (e) => {
-  e.preventDefault();
-  saveImage(false);
-};
-$("resetImage").onclick = () => saveImage(true);
 function reveal(show) {
   $("newKey").type = show ? "text" : "password";
   $("revealKey").textContent = show ? "Hide key" : "Show key";

@@ -164,7 +164,7 @@
                 </div>
                 <label class="check row">Keep model loaded<input name="persistent" type="checkbox" /></label>
                 <p id="pinNote" hidden>
-                  Skips idle unloading. Unload a pinned GPU model to switch engines. GPU image jobs still release
+                  Skips idle unloading. Unload a pinned GPU model to switch engines. GPU leases can still release
                   it.
                 </p>
                 <details>
@@ -272,7 +272,7 @@
               <p>Optional for this mode. Reviewers receive request text and recent tool results. A remote reviewer receives that data outside the gateway. Brief retention and final verification buffer streaming replies.</p>
               <div class="fields">
                 <label class="check wide">Keep the last successful layer brief across tool calls<input type="checkbox" name="persist_brief" /></label>
-                <label class="check wide">Review each tool result batch and image continuation<input type="checkbox" name="review_milestones" /></label>
+                <label class="check wide">Review each tool result batch<input type="checkbox" name="review_milestones" /></label>
                 <label>Milestone reviewer<select name="milestone_model_id"></select></label>
                 <label class="check wide">Verify final text before delivery<input type="checkbox" name="verify_final" /></label>
                 <label>Final verifier<select name="verifier_model_id"></select></label>
@@ -317,81 +317,6 @@
                 </fieldset>
               </template>
               <div class="flex actions"><button class="primary">Save mode settings</button></div>
-            </form>
-          </details>
-          <details class="card">
-            <summary>
-              <i data-icon="image"></i>
-              <span class="settingTitle"><strong>Image generation</strong><span id="imageName"></span></span>
-              <span class="pill" id="imageStatus"></span>
-            </summary>
-            <p id="imageInfo"></p>
-            <form id="images">
-              <h3>General</h3>
-              <div class="fields">
-                <label class="check">Internal image generation<input type="checkbox" name="universal" /></label>
-                <label>Engine<select name="engine"><option value="sd-cli">stable-diffusion.cpp (sd-cli)</option></select></label>
-                <label>Image generation model<select name="model" id="imageModel"></select></label>
-                <label>Maximum images per request<input type="number" name="max_images" min="1" max="8" required /></label>
-                <label class="check">Debug logging<input name="debug_logging" /></label>
-              </div>
-              <h3>Internal tools</h3>
-              <p id="toolCompatibility"></p>
-              <div class="fields">
-                <label>Invocation mode<select name="invocation_mode"><option value="automatic">Automatic</option><option value="native">Native tools</option><option value="structured">Structured fallback</option></select></label>
-                <label for="invocationPrompt">Image generation invocation system prompt</label>
-                <p id="invocationHelp">Instructions automatically injected into conversational LLMs to enable model-initiated image generation. These instructions are not passed to the image generation model.</p>
-                <textarea id="invocationPrompt" aria-describedby="invocationHelp" rows="7" name="system_prompt" required></textarea>
-              </div>
-              <details class="runtime">
-                <summary>Sampling and Hardware</summary>
-                <div class="fields">
-                  <label>Sampling method<select name="sampling_method"></select></label>
-                  <label>Steps<input name="steps" type="number" min="1" max="500" required /></label>
-                  <label
-                    >CFG scale<input name="cfg_scale" type="number" step="any" min="0" max="100" required
-                  /></label>
-                  <label
-                    >Flow shift<input name="flow_shift" type="number" step="any" min="0.001" max="100" required
-                  /></label>
-                  <label
-                    >Timeout (s)<input name="timeout_seconds" type="number" min="1" max="86400" required
-                  /></label>
-                  <label
-                    >CPU threads<input name="threads" type="number" min="1" max="1024" placeholder="Auto"
-                  /></label>
-                  <label class="wide"
-                    >Allowed sizes · first is the default<input
-                      name="allowed_sizes"
-                      placeholder="1024x1024, 768x1024"
-                      required
-                  /></label>
-                  <label
-                    >VRAM budget (GiB)<input
-                      name="max_vram_gib"
-                      type="number"
-                      min="0"
-                      max="4096"
-                      step="any"
-                      placeholder="Engine default"
-                  /></label>
-                  <label
-                    >Auto fit<select name="auto_fit">
-                      <option value="">Engine default</option>
-                      <option value="true">On</option>
-                      <option value="false">Off</option>
-                    </select></label
-                  >
-                  <label class="check">CPU only<input name="cpu_only" type="checkbox" /></label>
-                  <label class="check">Offload to CPU<input name="offload_to_cpu" type="checkbox" /></label>
-                  <label class="check">CLIP on CPU<input name="clip_on_cpu" type="checkbox" /></label>
-                  <label class="check">VAE on CPU<input name="vae_on_cpu" type="checkbox" /></label>
-                </div>
-              </details>
-              <div class="flex actions">
-                <button type="button" id="resetImage" class="text">Restore original</button
-                ><button class="primary">Save image settings</button>
-              </div>
             </form>
           </details>
         </section>

@@ -1,3 +1,0 @@
-For image calls only, emit exactly one standalone block with JSON, no Markdown or prose:
-<generate_image>{"prompt":"detailed visual description"}</generate_image>
-Optional fields: negative_prompt (string), width and height (paired integers), count (integer), seed (integer), continue_text (boolean).

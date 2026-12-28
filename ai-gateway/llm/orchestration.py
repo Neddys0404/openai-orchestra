@@ -1,32 +1,24 @@
 """Chat stages run inside one gateway admission. Internal calls bypass routing."""
 
 import asyncio
-import hashlib
-import json
 import logging
 import re
 import time
-from collections import OrderedDict
 from copy import deepcopy
 
 
-import httpx
 from fastapi import HTTPException
 
 
-from api.images import ImageResult, generate_image
 from llm.workflow import Workflow
 from llm.eligibility import evaluate, observe
-from tools.internal import (
-    Dispatcher,
-    ImageArgs,
-    RejectedCall,
-    compatibility,
-    add_system_instruction,
-    VIEW_GENERATED,
-    SMALL_EDITS,
+from managers.router_manager import (
+    AUTO,
+    profile_config,
+    profiles_config,
+    settings,
+    text_models,
 )
-from managers.router_manager import AUTO, STRUCTURED, profile_config, profiles_config, settings, text_models
 
 logger = logging.getLogger("api.openai")
 
@@ -65,7 +57,7 @@ def validate_compact(original, result):
         or set(re.findall(r"\d+(?:\.\d+)?", result))
         != set(re.findall(r"\d+(?:\.\d+)?", original))
         or re.search(
-            r"<generate_image|^(?:sure[!,]|here(?: is|'s)|compacted prompt:)",
+            r"^(?:sure[!,]|here(?: is|'s)|compacted prompt:)",
             result,
             re.I,
         )
@@ -73,66 +65,28 @@ def validate_compact(original, result):
         raise ValueError("Invalid compaction")
 
 
-# Single worker, serialized by ModelManager. Cache file references, never image bytes.
-RETRIES = OrderedDict()
-
-
 class Chat:
-    def __init__(
-        self, manager, router, client, payload, request, image_format="inline"
-    ):
-        self.image_format = image_format
+    def __init__(self, manager, router, client, payload, request):
         self.manager, self.client = manager, client
         requested = payload.get("model")
         self.profile = requested if requested in profiles_config(manager) else None
         self.auto = (
             profile_config(manager, self.profile)
             if self.profile is not None
-            else settings(manager)[0]
+            else settings(manager)
         )
-        self.image = settings(manager)[1]
-        self.config = manager.config.get("image_generation", {})
         self.payload = deepcopy(payload)
         self.messages = self.payload["messages"]
         self.last = self.messages[-1]
         self.parts = self.last.get("content") if self.last["role"] == "user" else None
         self.text = "\n".join(message_text(self.last)) if self.parts else ""
-        self.dedicated = bool(
-            self.config.get("enabled")
-            and payload.get("model")
-            and payload["model"]
-            in [self.config.get("model"), *self.config.get("aliases", [])]
-        )
-        self.base = str(request.base_url)
-        self.key = request.headers.get("idempotency-key")
-        self.digest = (
-            hashlib.sha256(
-                json.dumps(
-                    [
-                        self.base,
-                        request.headers.get("authorization"),
-                        self.key,
-                        payload,
-                    ],
-                    sort_keys=True,
-                ).encode()
-            ).digest()
-            if self.key
-            else None
-        )
         self.alias = requested in AUTO or self.profile is not None
         self.name = (
-            payload["model"]
-            if self.dedicated
-            else (
-                self.auto.execution_model_id
-                if self.alias
-                else router.resolve_model(payload["model"])
-            )
+            self.auto.execution_model_id
+            if self.alias
+            else router.resolve_model(payload["model"])
         )
-        self.mode = None
-        self.images: list[ImageResult] = []
-        self.seen = set()
+        self.buffer_tools = False
         self.retried_length = False
         self.workflow = Workflow(self, request, event)
 
@@ -142,7 +96,7 @@ class Chat:
 
     async def infer(self, name, body, *, compact=False):
         reply = await self._infer_once(name, body, compact=compact)
-        if compact or not self.mode:
+        if compact or not self.buffer_tools:
             return reply
 
         # Buffered chat turns have no side effects until dispatched. Never
@@ -151,10 +105,8 @@ class Chat:
         if choice.get("finish_reason") != "length":
             return reply
         message = choice["message"]
-        interrupted = (
-            message.get("tool_calls")
-            or "<generate_image>" in (message.get("content") or "")
-            or (self.payload.get("tools") and body["messages"][-1]["role"] == "tool")
+        interrupted = message.get("tool_calls") or (
+            self.payload.get("tools") and body["messages"][-1]["role"] == "tool"
         )
         if not interrupted:
             return reply
@@ -167,13 +119,8 @@ class Chat:
                 "Write at most THREE lines or ONE item, then close the tool call and wait "
                 "for the result. The rest can follow in later turns."
             )
-            if retry["messages"][-1]["role"] == "tool":
-                # Put the notice next to the tool result. Chat templates reject
-                # trailing system messages. This belongs only to the retry, never
-                # the client's transcript, session or the next tool invocation.
-                retry["messages"].append({"role": "user", "content": notice})
-            else:
-                add_system_instruction(retry, notice)
+            # Keep the retry notice out of the saved transcript.
+            retry["messages"].append({"role":"user","content":notice})
             event(f"Tool turn retry model={name} reason=length")
             reply = await self._infer_once(name, retry)
             choice = reply["choices"][0]
@@ -193,6 +140,8 @@ class Chat:
         start = time.monotonic()
         try:
             if compact and self.auto.policy == "when_loaded":
+                if getattr(self.manager, "coordinator", None):
+                    await self.manager.coordinator.guard(name)
                 endpoint = model.endpoint
             else:
                 endpoint = await self.manager.get_endpoint(name)
@@ -202,7 +151,7 @@ class Chat:
         if compact:
             self.inference_started = time.monotonic()
         started = time.monotonic()
-        stream = bool(not compact and self.mode and body.get("stream"))
+        stream = bool(not compact and self.buffer_tools and body.get("stream"))
         if not stream and "stream_options" in body:
             body = {k: v for k, v in body.items() if k != "stream_options"}
         reply = await asyncio.wait_for(
@@ -454,11 +403,9 @@ class Chat:
 
     async def prepare(self):
         p = self.payload
-        if self.dedicated:
-            if not self.text.strip():
-                raise HTTPException(400, "Image model requires a user description.")
-            return
         self.check(self.name)
+        if self.manager.coordinator and self.manager.coordinator.job:
+            await self.manager.coordinator.guard(self.name)
         if self.alias:
             await self.compact()
             if self.profile is not None:
@@ -479,252 +426,4 @@ class Chat:
         ):
             if field in defaults and field not in p:
                 p[field] = deepcopy(defaults[field])
-        self.dispatcher = Dispatcher(self)
-        if self.dispatcher.grants:
-            mode = compatibility(
-                self.manager.config["models"].get(self.name, {}),
-                self.image.invocation_mode,
-            )
-            event(
-                f"InternalTools registered={','.join(self.dispatcher.grants)} model={self.name} mode={mode}"
-            )
-            if mode != "unsupported":
-                self.mode = mode
-
-    def echoes_instructions(self, text):
-        # Avoid treating a short custom label as a substring ban on ordinary prose.
-        prompt = self.image.system_prompt
-        return (
-            text.strip() == prompt
-            or (len(prompt) >= 24 and prompt in text)
-            or STRUCTURED in text
-        )
-
-    def image_size(self, args):
-        if any(
-            "<generate_image" in value or self.echoes_instructions(value)
-            for value in (args.prompt, args.negative_prompt)
-        ):
-            raise RejectedCall("invalid_prompt", "Provide only the visual description.")
-        size = (
-            self.payload.get("size")
-            or self.config.get("allowed_sizes", ["1024x1024"])[0]
-        )
-        if args.width is not None or args.height is not None:
-            size = f"{args.width}x{args.height}"
-        if (
-            not re.fullmatch(r"[1-9]\d{1,3}x[1-9]\d{1,3}", size)
-            or any(not 64 <= int(v) <= 4096 or int(v) % 8 for v in size.split("x"))
-            or size not in self.config.get("allowed_sizes", ["1024x1024"])
-            or args.count + len(self.images) > self.image.max_images
-        ):
-            raise RejectedCall(
-                "unsupported_size",
-                "Use a configured image size or omit both dimensions.",
-            )
-        return size
-
-    async def generate(self, args, source):
-        size = self.image_size(args)
-        if args.prompt in self.seen:
-            raise ValueError("Duplicate image")
-        event(
-            f"Image validated source={source} engine={self.config.get('model')} prompt_tokens={tokens(args.prompt)} count={args.count} size={size}"
-        )
-        self.seen.add(args.prompt)
-        start = time.monotonic()
-        old = len(self.images)
-        try:
-            for _ in range(args.count):
-                key = (self.digest, len(self.images))
-                now = time.monotonic()
-                if self.key and key in RETRIES and RETRIES[key][0] > now:
-                    self.images.append(RETRIES[key][1])
-                    continue
-                result = await generate_image(
-                    args.prompt,
-                    size,
-                    self.base,
-                    negative_prompt=args.negative_prompt,
-                    seed=args.seed,
-                )
-                self.images.append(result)
-                if self.key:
-                    RETRIES[key] = (
-                        time.monotonic()
-                        + min(240, int(self.config.get("signed_url_ttl_seconds", 300))),
-                        result,
-                    )
-                    if len(RETRIES) > 256:
-                        RETRIES.popitem(last=False)
-            return [image.url for image in self.images[old:]]
-        finally:
-            n = len(self.images) - old
-            logger.info(
-                "Orchestration %s",
-                f"Image completed source={source} request={self.name} image={self.config.get('model')} duration={time.monotonic() - start:.3f}s generated={n} success={n == args.count}",
-            )
-
-    async def standalone(self):
-        try:
-            args = ImageArgs(
-                prompt=self.text,
-                count=self.payload.get("n") or 1,
-                seed=self.payload.get("seed"),
-            )
-        except ValueError as exc:
-            raise HTTPException(400, "Invalid image prompt or count.") from exc
-        if args.count > self.image.max_images:
-            raise HTTPException(400, "Too many images requested.")
-        await self.generate(args, "explicit_image_id")
-        return [image.url for image in self.images]
-
-    def continuation(self, msg, calls, results, native):
-        """Complete the task with the original client tools and no new internal grants."""
-        body = deepcopy(self.payload)
-        if not body.get("tools"):
-            # Some servers reject even tool_choice=auto without a tool list.
-            body.pop("tool_choice", None)
-            body.pop("parallel_tool_calls", None)
-        history = body["messages"]
-        instruction = (
-            "The image tool succeeded. Continue the original task, using the available "
-            "client tools for any remaining actions. Use the exact signed URL to retrieve "
-            "the PNG. Do not generate it again."
-        )
-        if self.dispatcher.has_viewer:
-            instruction = VIEW_GENERATED + " " + instruction
-        if self.dispatcher.file_tools:
-            add_system_instruction(body, SMALL_EDITS)
-        if native:
-            history.append(
-                {
-                    "role": "assistant",
-                    "content": msg.get("content") or "",
-                    "tool_calls": calls,
-                }
-            )
-            for call, result in zip(calls, results, strict=True):
-                history.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": call["id"],
-                        "content": json.dumps({**result, "next_step": instruction}),
-                    }
-                )
-        else:
-            # Structured models and templates that reject historical tool calls
-            # can use a compact result in the leading system context.
-            note = instruction + "\nImage results: " + json.dumps(results)
-            add_system_instruction(body, note)
-        return body
-
-    async def resume(self, msg, calls, results):
-        native = self.mode == "native"
-        event(f"InternalTools continuation model={self.name} mode={self.mode}")
-        try:
-            return await self.infer(
-                self.name, self.continuation(msg, calls, results, native)
-            )
-        except httpx.HTTPStatusError as exc:
-            status = exc.response.status_code
-            if not native or status not in (400, 422, 500):
-                raise
-            # Retry only the inference request. The completed image job stays committed.
-            event(f"InternalTools continuation retry status={status} mode=context")
-            return await self.infer(
-                self.name, self.continuation(msg, calls, results, False)
-            )
-
-    async def execute(self):
-        body = self.dispatcher.inject(self.mode)
-        event(f"InternalTools injected model={self.name} mode={self.mode}")
-        try:
-            reply = await self.infer(self.name, body)
-        except httpx.HTTPStatusError as exc:
-            if (
-                self.mode != "native"
-                or self.image.invocation_mode != "automatic"
-                or exc.response.status_code not in (400, 422)
-            ):
-                raise
-            self.mode = "structured"
-            event("InternalTools retry mode=structured")
-            reply = await self.infer(self.name, self.dispatcher.inject(self.mode))
-        for attempt in range(2):
-            choice = reply["choices"][0]
-            msg = choice["message"]
-            for key in ("reasoning", "reasoning_content"):
-                msg.pop(key, None)
-            if self.echoes_instructions(msg.get("content") or ""):
-                raise HTTPException(502, "The model echoed tool instructions.")
-            resume = await self.dispatcher.dispatch(choice, self.mode, event)
-            if not isinstance(resume, RejectedCall):
-                break
-            # Keep simultaneous client calls intact. Only reconsider a rejected
-            # preflight with no side effects and no pending client work.
-            if (
-                attempt
-                or msg.get("tool_calls")
-                or not self.payload.get("tools")
-                or resume.code == "incomplete_turn"
-            ):
-                return reply
-            event(f"InternalTools correction model={self.name} reason={resume.code}")
-            try:
-                reply = await self.infer(
-                    self.name, self.dispatcher.inject(self.mode, correction=resume)
-                )
-            except (
-                httpx.HTTPError,
-                RuntimeError,
-                TimeoutError,
-                ValueError,
-                HTTPException,
-            ) as exc:
-                event(f"InternalTools correction failed error={type(exc).__name__}")
-                return reply
-        self.workflow.image_count = len(self.images)
-        if resume:
-            calls, results = resume
-            if self.workflow.enabled and self.auto.review_milestones:
-                await self.workflow.milestone("image")
-            try:
-                final = await self.resume(msg, calls, results)
-                final_choice = final["choices"][0]
-                result = final_choice["message"]
-                for key in ("reasoning", "reasoning_content"):
-                    result.pop(key, None)
-                external = result.get("tool_calls") or []
-                if any(
-                    c.get("function", {}).get("name") in self.dispatcher.grants
-                    for c in external
-                ) or "<generate_image" in (result.get("content") or ""):
-                    raise ValueError("Repeated internal invocation")
-                if external and final_choice.get("finish_reason") in (None, "stop"):
-                    final_choice["finish_reason"] = "tool_calls"
-                event(
-                    f"InternalTools continuation complete model={self.name} client_calls={len(external)}"
-                )
-                reply = final
-            except (
-                httpx.HTTPError,
-                RuntimeError,
-                TimeoutError,
-                ValueError,
-                HTTPException,
-                KeyError,
-                IndexError,
-                TypeError,
-                AttributeError,
-            ) as exc:
-                status = getattr(getattr(exc, "response", None), "status_code", None)
-                reason = f"HTTP {status}" if status else type(exc).__name__
-                event(
-                    f"InternalTools continuation failed model={self.name} error={reason}"
-                )
-                msg["content"] = (
-                    f"Image saved. The follow-up request to the model failed ({reason}). "
-                    "Continue with the image below to finish the remaining work."
-                )
-        return reply
+        self.buffer_tools = bool(p.get("tools")) and p.get("n", 1) == 1

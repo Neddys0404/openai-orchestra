@@ -13,3 +13,5 @@ ai-gateway/ImageGen
 ai-gateway/.dashboard
 .dashboard-key
 **/.ruff_cache
+
+.gpu-private

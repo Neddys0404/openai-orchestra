@@ -15,7 +15,6 @@ from dashboard.control import Control, Profile
 from dashboard.library import catalog, source
 from dashboard.server import create_site
 from managers.model_manager import ModelManager
-from managers.router_manager import profiles_config
 
 
 class DashboardTests(unittest.IsolatedAsyncioTestCase):
@@ -307,58 +306,6 @@ class DashboardTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(name, self.manager.states)
         self.assertNotIn(name, self.config.read_text())
 
-    async def test_image_settings_safe_fields_and_restore(self):
-        from dashboard.settings import ImageSettings
-
-        config = {
-            "enabled": True,
-            "model": "flux",
-            "aliases": ["preview"],
-            "steps": 4,
-            "sampling_method": "euler",
-            "signed_url_secret": "never-include-this",
-        }
-        self.manager.config["image_generation"] = config
-        self.control.images = ImageSettings(self.manager, self.control.state_dir)
-        url = "/api/images"
-        for invalid in (
-            {"steps": 0},
-            {"allowed_sizes": ["640x1"]},
-            {"sd_cli": "bad"},
-            {"sampling_method": "invalid"},
-        ):
-            r = await self.client.put(url, json=invalid, headers=self.headers)
-            self.assertIn(r.status_code, (409, 422))
-        self.assertEqual(config["steps"], 4)
-        async with self.manager._request_lock:
-            task = asyncio.create_task(
-                self.client.put(
-                    url,
-                    headers=self.headers,
-                    json={"model":"preview", "steps": 10, "allowed_sizes": ["512x512"], "cpu_only": True, "system_prompt": "Only invoke for original assets"},
-                )
-            )
-            await asyncio.sleep(0.02)
-            self.assertFalse(task.done())
-        self.assertEqual((await task).status_code, 200)
-        self.assertEqual(config["model"],"preview")
-        self.assertEqual(config["aliases"],["flux"])
-        self.assertEqual(config["steps"], 10)
-        from managers.router_manager import settings
-        for manager in (self.manager, ModelManager(self.config)):
-            self.assertEqual(settings(manager)[1].system_prompt, "Only invoke for original assets")
-        self.assertTrue(config["cpu_only"])
-        self.assertNotIn(
-            "never-include-this",
-            (await self.client.get("/api/state", headers=self.headers)).text,
-        )
-        self.assertEqual(ModelManager(self.config).config["image_generation"]["steps"], 10)
-        await self.client.delete(url, headers=self.headers)
-        self.assertEqual(config["steps"], 4)
-        self.assertEqual(config["model"],"flux")
-        self.assertEqual(config["signed_url_secret"], "never-include-this")
-        self.assertNotIn("system_prompt",config)
-
     async def test_auto_compact_persistence(self):
         params = dict(compaction_model_id="remote", execution_model_id="chat", temperature=0.2)
         url = "/api/auto-compact"
@@ -597,33 +544,6 @@ class DashboardTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(result.status_code, 409)
         self.assertIn("singular model ID", result.json()["detail"])
-        # Image runtime IDs are dedicated image-generation routes and never
-        # belong in the auto-mode list, so they are refused as mode names too.
-        self.manager.config["image_generation"] = {
-            "enabled": True,
-            "model": "image_gen",
-            "aliases": ["gpt-image-1"],
-        }
-        result = await self.client.post(
-            "/api/profiles", json={"name": "image_gen"}, headers=self.headers
-        )
-        self.assertEqual(result.status_code, 409)
-        self.assertIn("image route", result.json()["detail"])
-        result = await self.client.post(
-            "/api/profiles", json={"name": "gpt-image-1"}, headers=self.headers
-        )
-        self.assertEqual(result.status_code, 409)
-        # A pre-existing profile that shares an image route's name (created
-        # before the guard existed) must not render as an editable auto mode.
-        data = document(self.manager)
-        data.setdefault("auto_compact", {})["image_gen"] = {
-            "compaction_model_id": "classifier",
-            "execution_model_id": "chat",
-            "layers": [],
-        }
-        save(self.manager, data)
-        self.assertIn("image_gen", profiles_config(self.manager))
-        self.assertNotIn("image_gen", self.control.snapshot()["profiles"])
 
     async def test_singular_model_id_cannot_shadow_auto_mode(self):
         # Renaming a singular model ID onto an existing auto-mode name would

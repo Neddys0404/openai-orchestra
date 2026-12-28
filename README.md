@@ -1,8 +1,8 @@
 # OpenAI Orchestra
 
-OpenAI Orchestra gives clients one OpenAI-compatible API for local **llama.cpp**, local **Basalt** and **remote** models. Clients can choose a model directly or use Auto Compact Mode with up to 16 optional reasoning layers before a fixed execution model. Orchestra starts managed servers on demand, queues requests and releases GPU resources when switching models or generating images.
+OpenAI Orchestra gives clients one OpenAI-compatible API for local **llama.cpp**, local **Basalt** and **remote** models. Clients can choose a model directly or use Auto Compact Mode with up to 16 optional reasoning layers before a fixed execution model. Orchestra starts managed servers on demand, queues requests and releases GPU resources when switching models.
 
-[Quick start](#quick-start) · [Dashboard](#model-dashboard) · [Engine selection](#choose-an-engine-in-configyaml) · [Auto Compact](#auto-compact-mode-and-migration) · [Vision compaction](#image-descriptions-for-auto) · [Reasoning layers](#reasoning-layers) · [Reasoning profiles](#multiple-auto-modes-reasoning-profiles) · [Workflow reviews](#tool-workflow-and-verification) · [Routing](#switch-engines-without-changing-clients) · [Basalt installation](#install-basalt-and-qwen4) · [API](#use-the-api) · [Images](#image-generation) · [Docker](#docker) · [Services](#persistent-services) · [Troubleshooting](#troubleshooting)
+[Quick start](#quick-start) · [Dashboard](#model-dashboard) · [Engine selection](#choose-an-engine-in-configyaml) · [Auto Compact](#auto-compact-mode-and-migration) · [Vision compaction](#image-descriptions-for-auto) · [Reasoning layers](#reasoning-layers) · [Reasoning profiles](#multiple-auto-modes-reasoning-profiles) · [Workflow reviews](#tool-workflow-and-verification) · [Routing](#switch-engines-without-changing-clients) · [Basalt installation](#install-basalt-and-qwen4) · [API](#use-the-api) · [Optional GPU leases](#optional-gpu-leases) · [Docker](#docker) · [Services](#persistent-services) · [Troubleshooting](#troubleshooting)
 
 ## Quick start
 
@@ -15,7 +15,7 @@ test -e ai-gateway/config.yaml || cp ai-gateway/config_example.yaml ai-gateway/c
 export AI_GATEWAY_API_KEY="$(ai-gateway/.venv/bin/python -c 'import secrets; print(secrets.token_urlsafe(32))')"
 ```
 
-**Edit `ai-gateway/config.yaml` before starting.** The [full template](ai-gateway/config_example.yaml) includes example host paths and enables image generation. If you only need text, use the example below or disable `image_generation.enabled`. Enabled image paths are checked at startup.
+**Edit `ai-gateway/config.yaml` before starting.** The [full template](ai-gateway/config_example.yaml) includes example host paths. See [GPU coordination and migration](GPU.md) for upgrades.
 
 Start one worker. Keep the same API key available to your client. The command runs in the foreground.
 
@@ -56,7 +56,7 @@ By default, open [the dashboard](http://127.0.0.1:8080) on the server or use `ss
 | `./ai-gateway/config.yaml` | `/app/config.yaml` | Read and write for settings and profile migration |
 | `./models` | `/models` | Read-only model library |
 | `./models/downloads` | `/models/downloads` | Read and write for Hugging Face downloads |
-| `dashboard_state`, `gateway_sessions`, `gateway_images` | `/app/.dashboard`, `/app/sessions`, `/app/ImageGen` | Persistent named volumes |
+| `dashboard_state`, `gateway_sessions` | `/app/.dashboard`, `/app/sessions` | Persistent named volumes |
 
 Create `models/downloads` as the host user who should own the downloads. When Docker runs as root, new download directories and files inherit their parent’s owner and group.
 
@@ -85,7 +85,7 @@ dashboard:
 3. Adjust context length, idle timeout and engine parameters. GGUF supports GPU layers, CPU threads, batch size and an optional adjacent `mmproj*.gguf`. Basalt supports GPU index, KV format and dynamic vision. Advanced settings also supply sampling defaults. Explicit API request values take priority. Changing files builds a new profile. Review the settings before saving, especially if the YAML uses custom engine flags.
 4. **Save** unloads the selected managed server and applies the new profile on next request. **Save & load** also starts the engine immediately and restores the previous definition if startup fails. Changes wait for active requests and streams. The square stop button unloads the selected managed process. **Restore original** reverts to the profile before the first edit.
 
-Model settings, Auto Compact, reasoning profiles and image settings write directly to the active YAML file. The first launch migrates existing dashboard profiles from JSON. The `dashboard_state` section records restore points, dashboard-created IDs, profile display names and the rotated key digest. Back up the file before upgrading. Rewritten YAML sections may lose comments. Restart after manual edits before saving from the dashboard. Docker single-file mounts are updated in place, so use the dashboard as the sole writer while it runs.
+Model settings, Auto Compact and reasoning profiles write directly to the active YAML file. The first launch migrates existing dashboard profiles from JSON. The `dashboard_state` section records restore points, dashboard-created IDs, profile display names and the rotated key digest. Back up the file before upgrading. Rewritten YAML sections may lose comments. Restart after manual edits before saving from the dashboard. Docker single-file mounts are updated in place, so use the dashboard as the sole writer while it runs.
 
 ### Add IDs and keep a model loaded
 
@@ -103,29 +103,17 @@ The gateway waits for active requests to finish, unloads the managed server and 
 
 ### Keep a model loaded
 
-Enable **Keep model loaded** and click **Save & load** to keep that ID in memory beyond the idle timeout. **Save** alone waits for the first request. A pinned GPU model can block other GPU launches. Use the square stop button to free memory or turn off persistence and save. GPU image jobs and shutdown still release pinned models. Persistence saves the setting across restarts and weights load on demand.
+Enable **Keep model loaded** and click **Save & load** to keep that ID in memory beyond the idle timeout. **Save** alone waits for the first request. A pinned GPU model can block other GPU launches. Use the square stop button to free memory or turn off persistence and save. GPU leases and shutdown still release pinned models. Persistence saves the setting across restarts and weights load on demand.
 
 ### Settings
 
 Expand **Gateway API key** independently on **Settings**. Collapsing a section keeps edits in the form. Save each section before leaving the page.
 
-Auto Compact settings, reasoning layers and image generation live on the dedicated **Reasoning** page. See [Multiple reasoning profiles](#multiple-auto-modes-reasoning-profiles) for named profiles with per-role reasoning layers.
+Auto Compact settings and reasoning layers live on the dedicated **Reasoning** page. See [Multiple reasoning profiles](#multiple-auto-modes-reasoning-profiles) for named profiles with per-role reasoning layers.
 
-**Gateway API key** controls API clients on port 8000. Generate a random key or enter and confirm 24–256 printable ASCII characters without spaces. Copy it to your password manager before clicking **Change API key**. The previous key stops working for new requests immediately. The dashboard key, upstream credentials and YAML stay unchanged. Signed image links using the gateway key expire on rotation unless you set a separate `signed_url_secret`.
+**Gateway API key** controls API clients on port 8000. Generate a random key or enter and confirm 24–256 printable ASCII characters without spaces. Copy it to your password manager before clicking **Change API key**. The previous key stops working for new requests immediately. The dashboard key, upstream credentials and YAML stay unchanged.
 
 The dashboard stores only a SHA-256 digest in `credential.json` in the private state directory. It takes priority over the environment and YAML. If a client key is lost, sign in with the dashboard key and generate a replacement. Keep the same state volume mounted on upgrades. Removing that volume reactivates the configured fallback key.
-
-**Image generation** groups the controls by what they affect.
-
-| Group | What you can configure |
-| --- | --- |
-| General | Enable the internal tool, select the configured sd-cli engine and primary image ID, and set the per-request image limit. Selecting an alias changes the advertised primary ID and preserves the other names. Weight paths stay in YAML. |
-| Internal tools | Check backend availability and per-model compatibility, choose the calling mode and edit the capability instructions. |
-| Sampling and Hardware | Expand to set the sampler, steps, CFG scale, flow shift, resolutions, timeout, CPU threads, VRAM budget and offloading. |
-
-The **Image generation invocation system prompt** goes to the conversational LLM. Orchestra passes the resulting visual description and generation parameters to the image backend. Saving applies the instructions to subsequent requests without a restart. The YAML key remains `image_generation.system_prompt`.
-
-Enter comma-separated sizes such as `1024x1024, 768x1024`. Each dimension must be a multiple of eight from 64 to 4096. The first size is the default. **Restore original** reverts image settings to their values before the first dashboard edit. Executable and weight paths stay in YAML.
 
 ### Downloads and logs
 
@@ -272,7 +260,7 @@ To switch **per request** without restarting, send `local-chat`, `qwen4-basalt` 
 
 Chat requests using `auto`, `gateway` or no model go to `execution_model_id`. For an eligible final user turn, only its text goes to `compaction_model_id` first. Both fields take registered IDs. Dashboard **Reasoning → Auto Compact Mode** lists local and remote text models. Set `text_generation: false` on incompatible entries. Changes persist in the YAML `auto_compact` section.
 
-Legacy routing settings are accepted on startup. Set both IDs explicitly before upgrading if the destination matters. In their absence, Orchestra uses `routes.chat.model` or the first registered non-classifier model for execution and the old `gateway.classifier_model` or execution model for compaction. Remove unused classifier labels, timeouts, route keywords and the optional `image_gen` route. Route names still work as explicit aliases. The supplied [compaction prompt](ai-gateway/prompts/compact.txt) can be edited in Settings or overridden with `auto_compact.system_prompt`.
+Legacy routing settings are accepted on startup. Set both IDs explicitly before upgrading if the destination matters. In their absence, Orchestra uses `routes.chat.model` or the first registered non-classifier model for execution and the old `gateway.classifier_model` or execution model for compaction. Remove unused classifier labels, timeouts, route keywords. Route names still work as explicit aliases. The supplied [compaction prompt](ai-gateway/prompts/compact.txt) can be edited in Settings or overridden with `auto_compact.system_prompt`.
 
 #### Compaction cost controls
 
@@ -322,13 +310,13 @@ For example, add this list inside the existing `auto_compact` section, replacing
 
 - Only an explicit `"model": "auto"` (or a named reasoning profile — see below) chat turn ending in user text runs layers. A successfully described image counts as text, so image-only user turns can run layers too. Direct IDs, `gateway`, omitted model IDs and turns ending in tool results bypass layers.
 - Layers run after the compaction decision, even when compaction is disabled or skipped. Each receives the current user text (compacted if accepted) and all earlier advice. Remote layers see this text, including code and any image descriptions from that turn. Layers receive no raw images, prior chat history or client tools.
-- Advice is appended to the current user message for execution. It does not replace the request, enter stored session history or stream separately. The execution model retains control of tool calls and image generation.
+- Advice is appended to the current user message for execution. It does not replace the request, enter stored session history or stream separately. The execution model retains control of tool calls.
 - Defaults are temperature `0.2`, `max_tokens: 1024` and `timeout_seconds: 120` per layer including startup. **Advanced parameters** supports `top_p`, `top_k`, `frequency_penalty`, `presence_penalty` and `seed`. Leave fields blank to inherit backend defaults. Support varies by engine.
 - With `fallback_to_original: true`, a failed, empty or truncated layer is skipped and successful advice is retained. Set it to `false` to stop with HTTP 502 on a layer failure. Renaming a model updates layer references. Reassign referenced layers before deleting a model.
 
 #### Example presets
 
-Try the three-layer [balanced](reasoning-presets/balanced.yaml), [quality](reasoning-presets/quality.yaml) or [speed](reasoning-presets/speed.yaml) preset, or use [five-layer review](reasoning-presets/review-five.yaml) to separate research planning and future improvements. These are starting points. Replace `fast` and `coder` with registered text model IDs. Merge the settings into your existing `auto_compact` section, keeping your image settings and custom compaction prompt.
+Try the three-layer [balanced](reasoning-presets/balanced.yaml), [quality](reasoning-presets/quality.yaml) or [speed](reasoning-presets/speed.yaml) preset, or use [five-layer review](reasoning-presets/review-five.yaml) to separate research planning and future improvements. These are starting points. Replace `fast` and `coder` with registered text model IDs. Merge the settings into your existing `auto_compact` section, keeping your custom compaction prompt.
 
 Initial reasoning layers run before execution. Enable [workflow reviews](#tool-workflow-and-verification) for automatic checks during and after execution. For a separate check of a completed answer, use the [manual verification prompt](reasoning-presets/verify-answer.txt) in a fresh chat with the request, response and supporting evidence.
 
@@ -349,10 +337,10 @@ review_timeout_seconds: 180
 ```
 
 - **Keep the brief** carries the last successful layer's advice into subsequent tool returns without rerunning the initial layers. Put the consolidating reviewer last. With no successful layer there is no brief to retain. Keep the same mode, credentials, user message and tool call IDs across requests. Clients using `X-Session-ID` should keep it stable and unique per conversation. Without a session ID, replay the original user content. A new user turn starts a new plan.
-- **Review milestones** runs once per request ending in client tool results, including research, edits, tests and errors. It also runs before resuming from internal image generation. The reviewer gets the last layer's criteria when configured and provides next steps. It defaults to that layer's model or the execution model. The gateway uses tool returns as checkpoints, so a long task may trigger many reviews.
-- **Verify final text** checks a completed plain-text draft in a separate model call. By default this uses the execution model. Choose a different verifier for a second model's assessment. Pending tool calls, refusals, truncated turns and structured response formats bypass verification. The execution model can revise the text zero, one or two times. Each revision is checked again. A rejected draft at the limit is marked unverified. Reviews and corrections never dispatch tools, rerun image jobs or change files. They cannot prove that tests ran or inspect rendered pixels.
+- **Review milestones** runs once per request ending in client tool results, including research, edits, tests and errors. The reviewer gets the last layer's criteria when configured and provides next steps. It defaults to that layer's model or the execution model. The gateway uses tool returns as checkpoints, so a long task may trigger many reviews.
+- **Verify final text** checks a completed plain-text draft in a separate model call. By default this uses the execution model. Choose a different verifier for a second model's assessment. Pending tool calls, refusals, truncated turns and structured response formats bypass verification. The execution model can revise the text zero, one or two times. Each revision is checked again. A rejected draft at the limit is marked unverified. Reviews and corrections never dispatch tools or change files. They cannot prove that tests ran or inspect rendered pixels.
 
-**Context and privacy.** The in-memory brief cache holds up to 256 pending call entries for up to one hour, with lazy eviction. Restarting the process or changing the mode settings invalidates reuse. Review models can receive up to 12,000 characters of the request, 6,000 of the brief, the last 2,000 characters of each of six recent tool results, up to three image descriptions and the draft. Remote reviewers receive that data outside the gateway. Internal image milestones report the generated count. Reviewers have no independent browser or filesystem access.
+**Context and privacy.** The in-memory brief cache holds up to 256 pending call entries for up to one hour, with lazy eviction. Restarting the process or changing the mode settings invalidates reuse. Review models can receive up to 12,000 characters of the request, 6,000 of the brief, the last 2,000 characters of each of six recent tool results, up to three image descriptions and the draft. Remote reviewers receive that data outside the gateway. Reviewers have no independent browser or filesystem access.
 
 **Latency and fallback.** Brief retention and final verification buffer streaming responses and send keepalives while waiting. Model switching and rechecking corrections can add significant time. The review timeout applies per call. With fallback enabled, a failed milestone is skipped and a failed verifier leaves the original answer available. With fallback disabled, review failures return HTTP 502 or a stream error. Check **Logs** for `Workflow brief restored`, `Workflow milestone`, `Workflow revision requested` and `Workflow verified`. Treat a missing verification event as unconfirmed.
 
@@ -366,7 +354,7 @@ Different roles benefit from different reasoning steps. Instead of one `auto` mo
 
 Manage modes on the dashboard **Reasoning** page: the mode cards show each pipeline at a glance (compaction → layers → execution), and selecting one opens its editor. Create new modes, rename them (the built-in `auto` can be renamed too — its settings move to the new name and `auto` falls back to engine defaults), set a friendly display name, or delete them. Renaming a mode changes the ID clients must send.
 
-A new mode starts as a copy of the saved `auto` settings, including its layers. Editing a copy leaves the original unchanged. The dashboard saves the new ID and optional display name together. Ordinary route aliases such as `image_gen` do not create mode cards.
+A new mode starts as a copy of the saved `auto` settings, including its layers. Editing a copy leaves the original unchanged. The dashboard saves the new ID and optional display name together. Ordinary route aliases do not create mode cards.
 
 Selecting a card opens its editor. To run that pipeline, send the **mode ID** printed on the card in the client's `model` field. The display name is a label. Check the gateway log or the `X-Model-Route` response header for the selected ID on both streaming and non-streaming chat requests. The built-in default reports `auto_compact` and direct models report `explicit`.
 
@@ -416,9 +404,9 @@ Rules:
 
 - Discovery does not load weights. A managed Basalt launch checks root `/health` and the alias, loading, loaded and asleep fields in `/v1/status`. A successful HTTP status alone is insufficient.
 - `startup_timeout` limits model startup. `timeout` sets the upstream request timeout and defaults to `gateway.request_timeout`. Timeouts are in seconds.
-- The chat and completion semaphore limits admitted requests. One shared lock serializes inference and image jobs. Streams retain the lock through completion or disconnect.
+- The chat and completion semaphore limits admitted requests. One shared lock serializes inference. Streams retain the lock through completion or disconnect.
 - A new managed launch stops other nonpersistent servers first. Idle checks run every five seconds. Per-model `idle_timeout_seconds` overrides the gateway setting. Graceful shutdown stops owned process groups. Externally started servers remain under operator control.
-- Set `cpu_only: true` for a CPU compactor on a separate port to hide CUDA devices and avoid evicting the GPU model on launch. Set `persistent: true` to keep it warm. Persistent GPU models can prevent another model from fitting. A persistent Basalt process blocks other managed answer-model launches. GPU image jobs release managed GPU models, including pinned ones. Explicit CPU-only servers stay running. CPU-only jobs keep them loaded.
+- Set `cpu_only: true` for a CPU compactor on a separate port to hide CUDA devices and avoid evicting the GPU model on launch. Set `persistent: true` to keep it warm. Persistent GPU models can prevent another model from fitting. A persistent Basalt process blocks other managed answer-model launches. Explicit CPU-only servers stay running. CPU-only jobs keep them loaded.
 
 ## Install Basalt and Qwen4
 
@@ -489,100 +477,32 @@ PY
 
 | Endpoint | Behavior |
 | --- | --- |
-| `GET /v1/models` | Lists registered IDs, plus `auto` and enabled image IDs. Route aliases are not added separately. |
-| `POST /v1/chat/completions` | Chat, Auto Compact Mode, internal image tools and optional SSE streaming. Support for tools, schemas and multimodal input depends on the selected engine and model. |
+| `GET /v1/models` | Lists registered IDs, plus `auto` and named profiles. Route aliases are not added separately. |
+| `POST /v1/chat/completions` | Chat, Auto Compact Mode, client tools and optional SSE streaming. Support for tools, schemas and multimodal input depends on the selected engine and model. |
 | `POST /v1/completions` | Legacy text completion with a string prompt, explicit registry ID and optional streaming or `suffix`. |
-| `POST /v1/images/generations` | Direct image generation using the configured diffusion runtime. |
 | `GET /health` | Gateway status, model state, managed processes and request activity. |
 | `GET /health/metrics` | Request count and uptime in JSON. |
-| `GET /health/readiness` | Validates the image runtime without loading chat models. |
+| `GET /health/readiness` | Reports gateway readiness without loading models. |
 
 The chat endpoint accepts up to 64 MiB per request by default. Change `gateway.max_chat_body_mib` to a positive integer in `config.yaml` and restart the gateway to adjust it. This counts the entire JSON body, including history and base64 images, before Auto Compact. Other endpoints retain a 10 MiB limit. If a long chat hits HTTP 413, reduce repeated attachments or raise the limit with available memory and upstream limits in mind. Model context and output token limits are separate.
 
 Send a stable, unique `X-Session-ID` header on chat requests to reuse conversation context. Use a different ID per conversation. The gateway stores sessions under `gateway.session_directory` (default `ai-gateway/sessions`) and keeps `gateway.max_recent_messages` recent messages (default 20). Protect these files like chat history.
 
-### Image generation
-
-Use the `image_generation` section in the [full template](ai-gateway/config_example.yaml). Set `enabled: true`, provide the executable path in `sd_cli`, and set `diffusion_model`, `vae`, `llm` and a writable `output_directory`. The template uses CPU-only inference and CPU offload. To use CUDA, set `cpu_only: false` and review the offload flags and `cuda_visible_devices`.
-
-```bash
-curl -fsS http://127.0.0.1:8000/v1/images/generations \
-  -H "Authorization: Bearer $AI_GATEWAY_API_KEY" -H 'Content-Type: application/json' \
-  -d '{"prompt":"A reading nook in morning light","size":"1024x1024","seed":42,"n":1,"response_format":"url"}'
-```
-
-The Images API runs one job and defaults to `b64_json`. Chat clients can also send the configured image model ID or its alias to `/v1/chat/completions` with a descriptive final user message to generate an image directly. This explicit route skips conversational inference and requires the image backend to be enabled. Signed URLs work without a bearer token until expiration (300 seconds by default). Treat them as private. Set `image_generation.base_url` to the public origin behind a proxy. Signing uses `signed_url_secret` or the gateway API key. Choose the advertised image ID or an alias such as `gpt-image-1` in your client's image settings.
-
-#### Displaying images in chat
-
-Set the optional `image_response_format` field on Chat Completions requests. It applies to all chat routes, including explicit image IDs.
-
-| Value | What the client receives |
-| --- | --- |
-| `inline` (default) | A Markdown preview in assistant text plus the PNG in `choices[0].message.images[].image_url.url` as a `data:image/png;base64,...` URI. |
-| `markdown` | Only the Markdown preview using a short-lived signed URL. Use this for clients with small event size limits. |
-| `url` | A plain signed URL alongside any assistant text. |
-
-For streaming, collect each `choices[0].delta.images` array before `[DONE]`. Each image occupies one SSE event and can be several megabytes. The `images` field is a gateway extension. Clients that ignore it can render the Markdown preview while the signed link is valid. Save the attached bytes for persistent access. The gateway keeps these bytes out of model prompts and session history.
-
-When a chat client offers `view_image`, the gateway asks the model to show each newly generated image once and continue working. If the viewer requires a local path, the model needs a client tool that can save the PNG first. The client executes these calls and sends back the results. In this case `inline` includes the PNG and a signed link in place of a remote Markdown embed, which some desktop clients block. A client can explicitly request `markdown` to retain the embed.
-
-### Internal image tool for chat
-
-Enable `image_generation.enabled` and `image_generation.universal` in the [template](ai-gateway/config_example.yaml). The selected chat model decides whether to call `generate_image`. The gateway runs it locally. No MCP server or client tool registration is required. Disabling **Internal image generation** in Settings leaves explicit image IDs and the Images API available.
-
-```bash
-base=http://127.0.0.1:8000
-auth="Authorization: Bearer $AI_GATEWAY_API_KEY"
-curl -sS "$base/v1/chat/completions" -H "$auth" -H 'Content-Type: application/json' \
-  -H 'Idempotency-Key: city-preview-1' \
-  -d '{"model":"auto","messages":[{"role":"user","content":"Generate an image of a futuristic city"}]}'
-curl -N "$base/v1/chat/completions" -H "$auth" -H 'Content-Type: application/json' \
-  -d '{"model":"coder","stream":true,"messages":[{"role":"user","content":"Build a webpage and generate a hero image for it"}]}'
-```
-
-#### How the gateway handles an image request
-
-1. Resolve the chat model. For `auto`, finish eligible compaction before registering tools. The compactor receives only its instructions and the text to compress.
-2. The [request dispatcher](ai-gateway/tools/internal.py) checks backend files, honors client tool constraints and appends the internal function to the copied tool list. Client and MCP functions retain their names and remain client-owned. The [capability instructions](ai-gateway/prompts/image.txt) supplement existing system and developer messages.
-3. The selected model can answer normally, call a client function or request images. Normal text takes one execution turn. Only granted calls execute. The dispatcher checks IDs, JSON, sizes and the combined `max_images` limit (1–8) before running a batch. The model supplies a detailed `prompt` and optionally `negative_prompt`, paired `width` and `height`, `count` and `seed`. Omitted dimensions use the request size or first allowed size.
-4. The existing request lock covers inference and sd-cli. GPU jobs release gateway-owned GPU models before launch. The gateway checks PNG structure, dimensions and checksums before delivery. Some engines pad to a multiple of 16 pixels.
-5. For mixed tasks the model sets `continue_text: true` to resume with the signed image result and the original client tools. An explicit `false` finishes an image-only request immediately unless the client offers `view_image`, in which case the preview still needs a turn. If a template omits the flag, the gateway resumes when client tools are available. If the backend rejects the tool history with HTTP 400, 422 or 500, the gateway retries inference once using the existing result.
-6. When the response includes client tool calls, execute them on the client and return each result with its original `tool_call_id`. The next chat request can use internal tools again. For a website, save the PNG in the project's assets directory and reference that file so the page keeps working after signed links expire.
-
-#### Recovering from rejected image calls
-
-**Maximum images per request** applies to the entire batch. For example, two calls requesting one image each exceed a limit of one. Orchestra rejects the batch before starting an image job. Dashboard logs distinguish validation failures such as `reason=image_limit`, `duplicate_id` and `unsupported_size` from backend execution errors.
-
-If the client provides tools and none are pending, the model gets one chance to correct a rejected batch or choose another action. For example, it can call the client's `view_image` function to inspect existing project files. Already pending client calls pass through. Failures after execution begins never trigger this correction. To intentionally create multiple images in one request, adjust **Reasoning → Image generation → Maximum images per request**.
-
-If a buffered tool call or a follow-up to a tool result hits the model's output limit (`finish=length`), Orchestra discards the interrupted turn and requests one smaller step. It keeps the client token limit and any completed image results. After a tool result, the retry includes a temporary user-role message labeled `[Gateway delivery notice]` because some model templates require system messages to appear first. The notice stays out of session history. The gateway never executes partial calls. If the retry also hits the limit, split the work further or raise the client's output budget. Check **Logs** for `completion_tokens`, `tool_calls` and `Tool turn retry` to diagnose interrupted workflows.
-
-To add another tool, implement availability, instructions, a strict argument model, schema, batch validation, execution, error and result formatting alongside `GenerateImage`. Register the unique name in `REGISTRY` and test collisions, cancellation and resource limits. Never dispatch a name to a shell or to the experimental local tool endpoints.
-
-#### Upgrade from image routing
-
-Back up the private YAML. Keep the image paths, sampling options, custom instructions, `universal`, `invocation_mode` and `max_images`. Remove the obsolete top-level `prompt_refiner` section and its custom template if unused. Under `image_generation`, remove `intent_detection` and `detection_model_id`. If `model_initiated: false`, set `universal: false` before removing that key to preserve the opt-out. Saving image settings migrates these three image keys. Review custom prompts for obsolete dispatch instructions. Restart the service or rebuild the Docker image after upgrading.
-
-There is no separate classifier or refiner inference. A standalone image request through chat now uses the selected model to create the visual prompt. Choose an explicit image ID to skip that step.
-
-#### Verify routing in the dashboard
-
-Open **Logs** and send a short mixed request through `auto`, such as “Generate a watercolor of a lighthouse and write a one-line caption.” With the default threshold and Auto Compact enabled, look for `Auto Compact skipped reason=below_minimum_threshold`. The execution model still receives the image capability.
-
-For a model-initiated image, follow `InternalTools injected`, `InternalTools received`, and `Image validated`. Check for `generated=1 success=True` and open the signed link in the response to verify delivery. A standalone request sent directly to the image backend skips the conversational tool events.
-
-#### Compatibility and retries
-
-- llama.cpp, Basalt and remote OpenAI-compatible endpoints share the Chat Completions adapter. Native support depends on the model and template. Dashboard status reflects configuration and file availability, not a successful test inference. Automatic mode tries native calls first and retries once with [structured calls](ai-gateway/prompts/structured.txt) on HTTP 400 or 422. Set `supports_tools: false` on a model that ignores tools to use structured mode directly. Forced native mode marks that model unsupported. Only a standalone tagged block in structured mode executes. Plain JSON, reasoning and quoted examples cannot trigger generation.
-- Client-owned `generate_image` tools, forced tool choices, non-text response formats and multiple text choices bypass internal tool injection.
-- Tool-enabled streams accumulate upstream name and argument fragments by index and ID. The gateway waits for a finish reason and `[DONE]` before dispatch. SSE comments keep the connection alive until final deltas arrive. This delays visible text on ordinary tool-enabled turns. Other streams pass through. Usage reflects the final model response.
-- Logs show inference, dispatch, GPU transition and combined sd-cli load and generation time. Raw sd-cli output may contain prompts and requires explicit `image_generation.log_prompts: true`.
-- Reuse an `Idempotency-Key` with the same chat payload and credentials on retries. Successful links are cached in memory for up to four minutes within their signing lifetime (256 entries, single gateway process). Restarting clears this cache.
-
 ### Experimental local tools
 
 `tools.enabled` defaults to false. The authenticated endpoints `POST /tool/git` and `POST /tool/docker` accept a JSON command such as `{"command":"status"}` for Git. The corresponding `allowed_git_commands` and `allowed_docker_commands` lists control access. Commands run with the gateway account's permissions. Keep these endpoints disabled for untrusted clients. Model-generated tool calls are separate from this API.
+
+## Optional GPU leases
+
+If another application shares your NVIDIA GPU, enable the [lease overlay](compose.gpu-lease.yaml) to reserve it between inference turns. Coordination is disabled by default. The gateway can unload an idle, gateway-managed Basalt model and reload it on demand once enough VRAM is free. An active stream keeps its slot until completion or disconnect.
+
+Follow the [setup and migration guide](GPU.md) to create a dedicated secret, choose a private bind address and enable the overlay. The management API runs on port 8091, separate from the public inference API on port 8000.
+
+**Client handoff.** On provisioned hosts, look for `.gpu-private/mcp.env` in the repository root. The leading dot hides the directory in most file managers. The file contains `GPU_COORDINATOR_URL` and `GPU_COORDINATOR_TOKEN`. Keep it owner-readable only. Fresh clones do not contain credentials. Use the private host URL without a path suffix and the same secret as `.gpu-private/token`.
+
+If a tool returns a queued result during a lease, GPU inference responds with HTTP 503 and `Retry-After: 5`. Retry the same turn without dispatching the external job again. Clients that cannot retry should wait until the job releases the lease.
+
+**Upgrading from built-in image generation.** The Images API, signed media links and dashboard generation settings have been removed. Preserve the old media volume and follow the [migration steps](GPU.md#upgrade-and-data-preservation). Vision, image attachments and client-supplied tools remain available.
 
 ## Docker
 
@@ -591,10 +511,10 @@ Run Compose from the repository root. Prepare `ai-gateway/config.yaml` and set `
 | Build | Compose arguments | Included runtimes |
 | --- | --- | --- |
 | CPU | `-f docker-compose.yml.cpuonly` | CPU llama.cpp |
-| NVIDIA | `-f docker-compose.yml.gpu` | CUDA llama.cpp and stable-diffusion.cpp |
+| NVIDIA | `-f docker-compose.yml.gpu` | CUDA llama.cpp |
 | NVIDIA with Basalt | `-f docker-compose.yml.gpu -f compose.basalt.yaml` | GPU build plus Basalt v0.8.0 and its locked Python environment |
 
-Place weights under the ignored [models directory](models/) and use **container paths** in YAML. The read-only mount maps `./models` to `/models`. Use `/opt/llama.cpp/build/bin/llama-server`, `/opt/stable-diffusion.cpp/build/bin/sd-cli` and the Basalt paths from the mixed example. Disable image generation on the CPU build. Logs under `/app/logs` persist in `./logs`. Add writable mounts for `/app/sessions` and `/app/ImageGen` if those files must survive container replacement. Inside Docker, loopback refers to the container.
+Place weights under the ignored [models directory](models/) and use **container paths** in YAML. The read-only mount maps `./models` to `/models`. Use `/opt/llama.cpp/build/bin/llama-server` and the Basalt paths from the mixed example. Logs under `/app/logs` persist in `./logs`. Add writable mounts for `/app/sessions` if those files must survive container replacement. Inside Docker, loopback refers to the container.
 
 For GPU deployments, install the host driver and follow [NVIDIA's Container Toolkit instructions](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html) for your distribution and Docker runtime. Verify GPU access before building.
 
@@ -610,7 +530,6 @@ files=(-f docker-compose.yml.gpu -f compose.basalt.yaml)
 docker compose "${files[@]}" config -q
 docker compose "${files[@]}" build
 docker compose "${files[@]}" run --rm ai-gateway llama-server --version
-docker compose "${files[@]}" run --rm ai-gateway sd-cli --help
 docker compose "${files[@]}" run --rm ai-gateway /opt/basalt/bin/basalt doctor
 docker compose "${files[@]}" up -d
 docker compose "${files[@]}" ps
@@ -658,12 +577,10 @@ Before upgrading, record `git rev-parse HEAD` and back up the private YAML outsi
 
 | Symptom | What to check |
 | --- | --- |
-| Startup reports a missing image file | Fix the template paths or disable image generation before starting the gateway. |
 | 401 or upstream authentication failure | Compare the client's bearer key with the gateway key. Check the model's separate `api_key_env` in the running service. |
 | 400 for an unknown model | Check `GET /v1/models`. Use the public registry ID for legacy completions. |
 | 413 as a chat grows | Remove repeated attachments or increase `gateway.max_chat_body_mib` and restart the gateway. Check your reverse proxy's request limit too. Auto Compact runs after the size check. |
 | Chat stops midway through a tool call | Look for `finish=length` and `Tool turn retry` in **Logs**. If the retry also runs out of tokens, ask for smaller edits or increase the client's output limit. |
-| Desktop chat shows “Image blocked” | Use the default `inline` format and enable the client's `view_image` tool. For viewers that require local paths, also enable a tool that can save the PNG. |
 | 503 or slow cold starts | Check `GET /health`, startup timeout, executable permissions and server logs. Check both Auto Compact model IDs. |
 | Basalt responds but stays unavailable | Compare the configured alias with the loaded model and check the loading and sleep states. Verify the pack and run `basalt doctor`. |
 | Memory remains allocated | Check managed PIDs, persistent models, active streams and separately started servers. Stop external servers through their own service manager. |

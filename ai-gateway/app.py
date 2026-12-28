@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI, Request, HTTPException
@@ -11,9 +10,9 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from dashboard.server import dashboard
 from dashboard.settings import restore_key, state_directory
 from api.health import router as health_router
-from api.images import image_generator, router as images_router, _cleanup_task
 from api.openai import router as openai_router
 from api.tools import router as tools_router
+from managers.gpu import coordinator
 from managers.model_manager import model_manager
 
 
@@ -28,22 +27,14 @@ async def lifespan(_: FastAPI):
     # Validate configuration before the app starts handling requests.
     restore_key(model_manager, state_directory())
     model_manager.validate_configuration()
-    try:
-        image_generator.validate_configuration()
-    except (ValueError, RuntimeError, OSError, TypeError):
-        logging.getLogger(__name__).warning("Image backend unavailable. Check image_generation settings.")
     task_idle = asyncio.create_task(_idle_monitor())
-    task_cleanup = asyncio.create_task(_cleanup_task())
     try:
-        async with dashboard(model_manager):
+        async with coordinator(model_manager), dashboard(model_manager):
             yield
     finally:
         task_idle.cancel()
-        task_cleanup.cancel()
-        # Await cancellation of both background tasks
         with suppress(asyncio.CancelledError):
             await task_idle
-            await task_cleanup
         await model_manager.shutdown()
 
 
@@ -62,7 +53,7 @@ async def openai_http_exception_handler(request: Request, exc: HTTPException):
     status code while wrapping the detail in that structure.
     """
     return JSONResponse(
-        status_code=exc.status_code,
+        status_code=exc.status_code,headers=exc.headers,
         content={"error": {"message": exc.detail, "type": "invalid_request_error"}},
     )
 
@@ -124,7 +115,6 @@ class RequestSizeLimit:
 
 app.add_middleware(RequestSizeLimit)
 app.include_router(openai_router, prefix="/v1", tags=["OpenAI-compatible API"])
-app.include_router(images_router, prefix="/v1/images", tags=["OpenAI-compatible image API"])
 app.include_router(health_router, prefix="/health", tags=["Operations"])
 app.include_router(tools_router, prefix="/tool", tags=["Local tools"])
 

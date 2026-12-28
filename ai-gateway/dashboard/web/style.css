@@ -864,35 +864,6 @@ dialog::backdrop {
   grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
-#images h3 {
-  margin: 24px 0 10px;
-  font-size: 15px;
-}
-#images label[for="invocationPrompt"] {
-  display: block;
-  padding-bottom: 4px;
-}
-#images #invocationHelp {
-  margin: 0 0 10px;
-  line-height: 1.55;
-}
-#images label:has(:disabled),
-#images:has(#invocationPrompt:disabled) :is([for="invocationPrompt"], #invocationHelp, #invocationPrompt) {
-  opacity: 0.55;
-}
-#images .runtime {
-  margin-top: 18px;
-}
-#preferences .runtime,
-#reasoning .runtime {
-  border-block: 1px solid #ededf1;
-  margin: 0;
-}
-#preferences .runtime summary,
-#reasoning .runtime summary {
-  justify-content: space-between;
-  font-size: 15px;
-}
 #preferences p,
 #reasoning p,
 #createForm p {

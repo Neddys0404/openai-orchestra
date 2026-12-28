@@ -29,6 +29,9 @@ class ModelManager:
         self.config_path = config_path.resolve()
         self.config_source = self.config_path.read_text(encoding="utf-8")
         self.config: dict[str, Any] = yaml.safe_load(self.config_source) or {}
+        # Old templates included an image-only alias targeting a chat model.
+        # Do not silently repurpose it as a text route on upgrade.
+        self.config.get("routes", {}).pop("image_gen", None)
         gateway_config = self.config.setdefault("gateway", {})
         api_key_env = gateway_config.get("api_key_env")
         if api_key_env and not gateway_config.get("api_key"):
@@ -43,6 +46,7 @@ class ModelManager:
         self._processes: dict[str, subprocess.Popen[Any]] = {}
         self.api_digest = None
         self.requests = 0
+        self.coordinator = None
         self._switch = asyncio.Lock()
         self._runtime = {}
         self.states = {
@@ -90,6 +94,7 @@ class ModelManager:
                 f"Required gateway API key is missing. Set the {env_name} environment variable."
             )
         from managers.router_manager import settings
+
         settings(self)
         routes = self.config.get("routes", {})
         for route_name, route in routes.items():
@@ -135,6 +140,31 @@ class ModelManager:
     async def ensure_ready(self, model_name: str) -> None:
         async with self._switch:
             model = self.registry.get(model_name)
+            if self.coordinator:
+                await self.coordinator.guard(model_name)
+                proc = self._processes.get(model_name)
+                if (
+                    proc
+                    and proc.poll() is None
+                    and model.engine == "basalt"
+                    and model_name in self.coordinator.unloaded
+                ):
+                    async with httpx.AsyncClient(
+                        headers=model.headers(), timeout=model.timeout, trust_env=False
+                    ) as client:
+                        response = await client.post(
+                            model.endpoint + "/load",
+                            json={"model": model.upstream_model},
+                        )
+                        response.raise_for_status()
+                        for _ in range(120):
+                            if await self.is_running(model_name):
+                                self.coordinator.unloaded.discard(model_name)
+                                self.active_model = model_name
+                                self.last_used[model_name] = time.monotonic()
+                                return
+                            await asyncio.sleep(0.5)
+                        raise RuntimeError("Basalt reload unavailable")
             for name in list(self._processes):
                 if self._processes[name].poll() is not None:
                     await self.unload_model(name)
@@ -145,10 +175,10 @@ class ModelManager:
                         raise RuntimeError("Endpoint reserved by persistent model")
                     await self.unload_model(name)
             if (
-                (model_name not in self.config.get("models", {})
-                 or model_name in self.config.get("dashboard_state", {}).get("created", []))
-                and model_name not in self._processes
-            ):
+                model_name not in self.config.get("models", {})
+                or model_name
+                in self.config.get("dashboard_state", {}).get("created", [])
+            ) and model_name not in self._processes:
                 # A loopback port chosen for a new ID may have been claimed since registration.
                 if await asyncio.to_thread(self._listening, model):
                     raise RuntimeError(f"Port for {model_name} is already in use")
@@ -186,9 +216,14 @@ class ModelManager:
                 self._listening, model
             ):
                 raise RuntimeError(f"Basalt port occupied for {name}")
-            cpu_only = self.config.get("models", {}).get(name, {}).get("cpu_only", False)
+            cpu_only = (
+                self.config.get("models", {}).get(name, {}).get("cpu_only", False)
+            )
             if cpu_only:
-                options["env"] = {**options.get("env", os.environ), "CUDA_VISIBLE_DEVICES": ""}
+                options["env"] = {
+                    **options.get("env", os.environ),
+                    "CUDA_VISIBLE_DEVICES": "",
+                }
             for other in list(self._processes):
                 if cpu_only:
                     continue
@@ -199,8 +234,13 @@ class ModelManager:
                     raise RuntimeError(
                         f"Persistent model {other} reserves the GPU. Unload it before switching."
                     )
-                if not self.models[other].persistent:
+                if not resident.persistent and not self.config.get("models", {}).get(
+                    other, {}
+                ).get("cpu_only"):
                     await self.unload_model(other)
+            if self.coordinator:
+                await self.coordinator.guard(name)
+                self.coordinator.unloaded.discard(name)
             if os.name == "nt":
                 options["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
             else:
@@ -259,7 +299,7 @@ class ModelManager:
                 raise RuntimeError(f"Could not stop models {failures}")
 
     async def unload_if_idle(self) -> None:
-        if self._request_lock.locked():
+        if self._request_lock.locked() or (self.coordinator and self.coordinator.job):
             return
         async with self._request_lock:
             timeout = float(
@@ -281,30 +321,6 @@ class ModelManager:
                         self.last_used.pop(model_name, None)
                         if self.active_model == model_name:
                             self.active_model = None
-
-    async def release_models_for_image_generation(self) -> None:
-        """Release every gateway-owned model once all active requests have drained.
-
-        Image requests must have acquired ``_request_lock`` before calling this
-        method.  That lock is held for the lifetime of a normal or streaming
-        request, so reaching this point means no other session is using a
-        managed model. GPU jobs release persistent GPU models too. CPU-only
-        jobs do not require a VRAM transition.
-
-        Only processes launched by this gateway are stopped.  A model server
-        started outside the gateway is never in ``_processes`` and therefore
-        cannot be safely released here.
-        """
-        if not self._request_lock.locked():
-            raise RuntimeError(
-                "Image generation must acquire the request lock before releasing models."
-            )
-        if self.config.get("image_generation", {}).get("cpu_only"):
-            return
-        for model_name in list(self._processes):
-            if self.config.get("models", {}).get(model_name, {}).get("cpu_only"):
-                continue
-            await self.unload_model(model_name)
 
     async def unload_model(self, model_name: str) -> bool:
         """Stop a gateway-owned process group, releasing the model's VRAM."""

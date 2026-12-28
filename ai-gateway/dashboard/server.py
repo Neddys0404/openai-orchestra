@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from managers.router_manager import AutoCompact
 
 from .control import Control, Profile
-from .settings import ImageParameters, fingerprint, rotate_key, state_directory
+from .settings import fingerprint, rotate_key, state_directory
 
 
 class Link(BaseModel):
@@ -117,19 +117,6 @@ def create_site(control, key):
         await control.set_display_name(profile, body.display_name)
         return {"ok": True}
 
-    @site.put("/api/images")
-    async def update_images(params: ImageParameters):
-        async with control.manager._request_lock:
-            control.images.update(params)
-            control.events.add("Saved image generation settings")
-        return {"ok": True}
-
-    @site.delete("/api/images")
-    async def reset_images():
-        async with control.manager._request_lock:
-            control.images.update(None)
-            control.events.add("Restored image generation settings")
-        return {"ok": True}
 
     @site.post("/api/models/{name}", status_code=201)
     async def create(name: str, profile: Profile):

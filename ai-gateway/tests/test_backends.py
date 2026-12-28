@@ -172,7 +172,7 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
             router.resolve_model("auto")
         self.assertEqual(router.resolve_model("coder"), "b")
 
-    async def test_switch_and_image_release(self):
+    async def test_switch_and_idle_release(self):
         m = self.m
 
         async def running(name):
@@ -194,14 +194,6 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(list(m._processes), ["cpu"])
             await m.ensure_ready("r")
             await m.ensure_ready("b")
-            async with m._request_lock:
-                m.config["image_generation"] = {"cpu_only": True}
-                before = m._processes.copy()
-                await m.release_models_for_image_generation()
-                self.assertEqual(before, m._processes)
-                m.config["image_generation"]["cpu_only"] = False
-                await m.release_models_for_image_generation()
-            self.assertFalse(m._processes)
 
     async def test_timeout_and_recovery(self):
         m = self.m

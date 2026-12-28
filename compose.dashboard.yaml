@@ -18,11 +18,9 @@ services:
       - ./models/downloads:/models/downloads
       - dashboard_state:/app/.dashboard
       - gateway_sessions:/app/sessions
-      - gateway_images:/app/ImageGen
 secrets:
   dashboard_key:
     file: ./.dashboard-key
 volumes:
   dashboard_state:
   gateway_sessions:
-  gateway_images:

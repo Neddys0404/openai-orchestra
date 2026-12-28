@@ -14,8 +14,6 @@ def prompt(name):
     return (Path(__file__).parents[1] / "prompts" / f"{name}.txt").read_text().strip()
 
 
-STRUCTURED = prompt("structured")
-
 
 class Options(BaseModel):
     model_config = ConfigDict(
@@ -70,13 +68,6 @@ class AutoCompact(Options, WorkflowOptions):
     system_prompt: str = Field(prompt("compact"), min_length=1)
 
 
-class ImageToolSettings(Options):
-    universal: bool = True
-    invocation_mode: Literal["automatic", "native", "structured"] = "automatic"
-    system_prompt: str = Field(prompt("image"), min_length=1)
-    max_images: int = Field(1, ge=1, le=8)
-
-
 def text_models(manager):
     return [
         name
@@ -105,7 +96,7 @@ def profiles_config(manager):
 
 def profile_config(manager, name):
     if name in LEGACY:
-        return settings(manager)[0]
+        return settings(manager)
     if name not in profiles_config(manager):
         raise ValueError("Unknown reasoning profile.")
     values = {
@@ -115,16 +106,6 @@ def profile_config(manager, name):
     }
     values.update(manager.config["auto_compact"][name])
     return AutoCompact(**values)
-
-
-def image_options(section):
-    # Keep previous opt-outs effective until an explicit dashboard save.
-    values = dict(section)
-    if values.pop("model_initiated", None) is False:
-        values["universal"] = False
-    values.pop("intent_detection", None)
-    values.pop("detection_model_id", None)
-    return values
 
 
 def settings(manager):
@@ -142,14 +123,12 @@ def settings(manager):
         "compaction_model_id": legacy or default,
         **{k: v for k, v in section.items() if k in AutoCompact.model_fields and not isinstance(v, dict)},
     }
-    image = image_options(config.get("image_generation", {}))
+
     if auto.get("fallback_to_original", True) and not isinstance(
         auto.get("compaction_model_id"), str
     ):
         auto["compaction_model_id"] = ""
-    return AutoCompact(**auto), ImageToolSettings(
-        **{k: image[k] for k in ImageToolSettings.model_fields if k in image}
-    )
+    return AutoCompact(**auto)
 
 
 class RouterManager:

@@ -1,0 +1,18 @@
+services:
+  ai-gateway:
+    environment:
+      ORCHESTRA_GPU_TOKEN_FILE: /run/secrets/gpu_token
+      ORCHESTRA_GPU_STATE: /var/lib/orchestra-gpu
+      ORCHESTRA_GPU_HOST: 0.0.0.0
+      ORCHESTRA_GPU_RELOAD_MB: "15000"
+    ports:
+      - "${ORCHESTRA_GPU_BIND:-127.0.0.1}:8091:8091"
+    secrets:
+      - gpu_token
+    volumes:
+      - gpu_state:/var/lib/orchestra-gpu
+secrets:
+  gpu_token:
+    file: ./.gpu-private/token
+volumes:
+  gpu_state:
