@@ -43,7 +43,6 @@ const filename = (s) => s.split("/").pop();
 let key = "",
   data,
   tab = "overview",
-  filter = "",
   selected = "",
   profile = "auto",
   paused = false,
@@ -52,6 +51,7 @@ let key = "",
   timer,
   lastCount,
   historySamples = [],
+  lastWeights,
   lastFiles;
 function toast(text) {
   clearTimeout(timer);
@@ -174,11 +174,11 @@ function renderJobs() {
 }
 function renderLibrary(force = false) {
   const term = $("query").value.toLowerCase();
-  const signature = JSON.stringify([data.files, data.slots, filter, selected, term]);
+  const signature = JSON.stringify([data.files, data.slots, $("runtime").value, selected, term]);
   if (!force && signature === lastFiles) return;
   lastFiles = signature;
   const rows = data.files.filter(
-    (f) => (!filter || f.engine === filter) && f.path.toLowerCase().includes(term),
+    (f) => compatible(f) && f.path.toLowerCase().includes(term),
   );
   $("files").replaceChildren(
     ...rows.map((f) => {
@@ -192,7 +192,7 @@ function renderLibrary(force = false) {
         el(
           "p",
           [
-            f.engine,
+            f.architecture || f.engine,
             ...slots,
             f.parts > 1 ? f.parts + " parts" : "",
             f.path.split("/").slice(0, -1).join("/"),
@@ -205,7 +205,7 @@ function renderLibrary(force = false) {
       if (f.path === selected) tick.append(icon("check"));
       b.append(icon(f.engine === "basalt" ? "layers" : "box"), info, el("span", size(f.size)), tick);
       b.disabled = busy;
-      b.onclick = () => choose(f.path);
+      b.onclick = () => choose(f.path, $("runtime").value);
       return b;
     }),
   );
@@ -214,29 +214,31 @@ function renderLibrary(force = false) {
       el(
         "p",
         data.files.length
-          ? "No matches. Try a different filter."
+          ? "No compatible matches for this engine."
           : "No complete models found. Download a GGUF or Basalt file to get started.",
         "empty",
       ),
     );
 }
-function choose(path) {
+function choose(path, runtime) {
   const current = data.slots[$("slot").value]?.profile;
-  selected = path || current?.path || data.files[0]?.path || "";
-  const file = data.files.find((f) => f.path === selected);
+  $("runtime").value = runtime || data.health.models[$("slot").value]?.engine || "llama.cpp";
+  const file = data.files.find((f) => f.path === (path ?? current?.path) && compatible(f));
+  selected = file?.path || "";
+  const saved = current?.path === selected && data.health.models[$("slot").value]?.engine === $("runtime").value;
+  const nemo = file?.architecture === "mistral5";
   const baseline = {
     persistent: data.slots[$("slot").value]?.persistent,
     context: 8192,
     layers: 99,
     gpu: 0,
     kv: "int8",
-    variant: "basalt",
-    ...(/nemochonk/i.test(selected) && file?.engine === "basalt"
-      ? {variant: "basalt-abliter8", kv: "fp8", spec: 6, min_p: 0.005, top_p: 1, temperature: 1}
+    ...(nemo && $("runtime").value === "basalt-abliter8"
+      ? {kv: "fp8", spec: 6, min_p: 0.005, top_p: 1, temperature: 1}
       : {}),
     idle: 600,
   };
-  const source = current?.path === selected ? current : baseline;
+  const source = saved ? current : baseline;
   for (const field of $("settings").elements) {
     if (!field.name) continue;
     if (field.type === "checkbox") field.checked = !!source[field.name];
@@ -244,30 +246,58 @@ function choose(path) {
   }
   $("chosen").textContent = filename(selected) || "Select a model";
   $("chosen").title = selected;
-  variantChanged();
-  all(".basalt").forEach((x) => (x.hidden = file?.engine !== "basalt"));
-  all(".gguf").forEach((x) => (x.hidden = file?.engine === "basalt"));
+  renderEngine();
   renderLibrary(true);
   controls();
 }
-function variantChanged() {
-  const file = data.files.find((f) => f.path === selected);
-  const variant = $("settings").elements.variant;
-  if (!variant.value) variant.value = "basalt";
-  const basalt = file?.engine === "basalt";
-  const fork = basalt && variant.value === "basalt-abliter8";
-  all(".fork").forEach((x) => x.hidden = !fork);
-  const label = basalt ? variant.selectedOptions[0].textContent : file?.engine;
-  $("engine").textContent = file ? label + " · " + size(file.size) : "File unavailable";
+function compatible(file) {
+  return file.engines.includes($("runtime").value);
 }
-$("settings").elements.variant.onchange = variantChanged;
+function formatForRuntime() {
+  return $("runtime").value === "llama.cpp" ? "llama.cpp" : "basalt";
+}
+function renderEngine() {
+  const format = formatForRuntime();
+  const runtime = $("runtime").value;
+  const files = data.files.filter(compatible);
+  const file = files.find((f) => f.path === selected);
+  $("libraryEngine").textContent = $("runtime").selectedOptions[0].textContent;
+  const ext = format === "basalt" ? ".basalt" : ".gguf";
+  $("weights").replaceChildren(
+    new Option(files.length ? "Choose a " + ext + " file" : "No " + ext + " files", ""),
+    ...files.map((f) => new Option(f.path, f.path)),
+  );
+  $("weights").value = file?.path || "";
+  $("weights").title = file?.path || "";
+  $("engine").textContent = file ? size(file.size) + " · " + (file.architecture || file.engine) : "";
+  const id = $("slot").value;
+  $("engineHint").textContent = !file ? "Select a " + ext + " file for this engine." :
+    id ? "Save to use " + $("runtime").selectedOptions[0].textContent + " with " + id + ". Your API model ID stays the same." : "";
+  all(".fork").forEach((x) => x.hidden = runtime !== "basalt-abliter8");
+  all(".basalt").forEach((x) => x.hidden = format !== "basalt");
+  all(".gguf").forEach((x) => x.hidden = format !== "llama.cpp");
+}
+$("runtime").onchange = () => {
+  const runtime = $("runtime").value;
+  $("query").value = "";
+  if (data.files.some((f) => f.path === selected && compatible(f))) {
+    renderEngine();
+    renderLibrary(true);
+    controls();
+  } else {
+    choose(undefined, runtime);
+  }
+};
+$("weights").onchange = () => choose($("weights").value, $("runtime").value);
 function controls() {
   const name = $("slot").value,
     slot = data.slots[name],
     state = data.health.models[name];
-  $("settings").hidden = !slot;
+  $("runtime").disabled = $("weights").disabled = busy;
+  const valid = data.files.some((f) => f.path === selected && compatible(f));
+  $("settings").hidden = !slot || !valid;
   $("renameModel").disabled = $("slot").disabled = busy || !slot;
-  $("newModel").disabled = busy || !data.files.some((f) => f.path === selected);
+  $("newModel").disabled = busy || !valid;
   $("reset").hidden = !slot?.custom || slot.created;
   $("deleteModel").disabled = busy || !slot;
   const pinned = $("settings").elements.persistent.checked;
@@ -275,10 +305,10 @@ function controls() {
   $("settings").elements.idle.readOnly = pinned;
   $("noSlot").hidden = !!slot;
   $("reset").disabled = busy || !slot?.custom;
-  for (const field of $("settings").elements) field.disabled = busy;
+  for (const field of $("settings").elements) field.disabled = busy || !!field.closest("label[hidden]");
   $("stop").disabled = busy || !state?.managed;
   all(".actions button[value]").forEach(
-    (b) => (b.disabled = busy || !data.files.some((f) => f.path === selected)),
+    (b) => (b.disabled = busy || !valid),
   );
   $("notice").textContent = busy
     ? "Waiting for the gateway… " + (state?.percent != null ? state.percent + "%" : "")
@@ -341,6 +371,10 @@ async function refresh(wait = false) {
       show("overview");
     }
     renderStats();
+    if (JSON.stringify(data.files) !== lastWeights) {
+      lastWeights = JSON.stringify(data.files);
+      renderEngine();
+    }
     renderLibrary();
     renderLog();
     renderJobs();
@@ -372,16 +406,8 @@ all("[data-tab]").forEach(
       renderJobs();
     }),
 );
-all("[data-filter]").forEach(
-  (b) =>
-    (b.onclick = () => {
-      filter = b.dataset.filter;
-      all("[data-filter]").forEach((x) => x.classList.toggle("active", x === b));
-      renderLibrary();
-    }),
-);
 $("query").oninput = () => renderLibrary();
-$("slot").onchange = () => choose();
+$("slot").onchange = () => { $("query").value = ""; choose(); };
 $("expand").onclick = () => show("logs");
 $("find").oninput = renderLog;
 $("pause").onclick = () => {
@@ -460,8 +486,9 @@ setInterval(refresh, 2000);
 
 function currentProfile() {
   const profile = { path: selected };
+  if (formatForRuntime() === "basalt") profile.variant = $("runtime").value;
   for (const f of $("settings").elements)
-    if (f.name && !f.closest(".fork[hidden]"))
+    if (f.name && !f.closest("label[hidden]"))
       profile[f.name] =
         f.type === "checkbox"
           ? f.checked

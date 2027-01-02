@@ -29,7 +29,7 @@ from managers.router_manager import (
     settings,
     text_models,
 )
-from models.backends import FORK, FORK_ROOT, architecture
+from models.backends import FORK, FORK_ROOT, pack_info
 from models.registry import ModelDefinition, ModelRegistry
 
 from .config import document, save
@@ -533,10 +533,12 @@ class Control:
                 "kv": p.kv,
                 "model_options": options,
             }
-            arch = architecture(path)
+            arch, engines = pack_info(path)
+            if p.variant not in engines:
+                if FORK in engines:
+                    raise ValueError("This pack requires Basalt (Abliter8 Fork).")
+                raise ValueError("Unknown Basalt pack architecture or invalid metadata.")
             if arch == "mistral5":
-                if not fork:
-                    raise ValueError("Mistral 5 requires Basalt (Abliter8 Fork).")
                 if p.kv not in ("fp8", "int8") or p.context < 1024:
                     raise ValueError("Mistral 5 requires FP8 or INT8 and at least 1024 context tokens.")
             if p.vision:

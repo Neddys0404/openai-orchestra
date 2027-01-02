@@ -81,7 +81,7 @@ dashboard:
 ### Switch models and edit launch parameters
 
 1. Select an **API model ID** in Launch settings. Existing IDs must be managed local models on `localhost` or `127.0.0.1` with an explicit port. The classifier is editable like other local models. **Rename** unloads the model and updates references, including Auto Compact and routes. Update clients that directly use the old ID. External servers stay outside launch control.
-2. Search the **Model library** and choose a file. Orchestra scans nested directories, groups complete split GGUF sets and hides projector files, symlinks and partial downloads. GGUF selects llama.cpp. For Basalt packs choose the original or Abliter8 in **Engine**. Check that the weights are compatible with the engine before loading.
+2. Choose **Inference engine** for that ID, then use **Model file** or search the **Model library**. Both lists follow your engine choice. llama.cpp lists standalone GGUF files and complete shard sets. The Basalt variants filter packs by the pinned releases’ chat architectures and known quantization markers. Unrecognized Basalt metadata stays hidden. The engine checks tensor compatibility and memory at load time. Switching between Basalt variants keeps a compatible file selected.
 3. Adjust context length, idle timeout and engine parameters. GGUF supports GPU layers, CPU threads, batch size and an optional adjacent `mmproj*.gguf`. Basalt supports GPU index, KV format and dynamic vision. Advanced settings also supply sampling defaults. Explicit API request values take priority. Changing files builds a new profile. Review the settings before saving, especially if the YAML uses custom engine flags.
 4. **Save** unloads the selected managed server and applies the new profile on next request. **Save & load** also starts the engine immediately and restores the previous definition if startup fails. Changes wait for active requests and streams. The square stop button unloads the selected managed process. **Restore original** reverts to the profile before the first edit.
 
@@ -430,13 +430,13 @@ Each build stage verifies its own release SHA-256 and installs its own locked Py
 
 ### NemoChonk with Abliter8
 
-Select the existing pack in **Model library**, choose **Basalt (Abliter8 Fork)** and use **Add ID** to keep your current ID unchanged. Choose FP8, disable vision, and start at 8192. Under **Advanced parameters**, a speculative window of 6 verifies up to five drafts. Set 0 to disable drafting. Blank controls use engine defaults. Use separate IDs and ports for different runtimes, even when sharing weights. Stop a pinned GPU model before starting another. Saving persists the engine and parameters in the local YAML. To configure manually, merge this entry under `models` using a free loopback port.
+Select an existing **API model ID** such as `fast`, choose **Basalt (Abliter8 Fork)**, then select the NemoChonk pack. Choose FP8, disable vision, and start at 8192. Under **Advanced parameters**, a speculative window of 6 verifies up to five drafts. Set 0 to disable drafting. Blank controls use engine defaults. Use **Save & load** to switch runtimes while keeping the same client ID and port. Only add another ID if you want a separate configuration. Stop a pinned GPU model before starting another. Saving persists the engine and parameters in the local YAML. To configure manually, merge this entry under `models` using a free loopback port.
 
 ```yaml
 models:
-  nemo-abliter8:
+  fast:
     engine: basalt-abliter8
-    upstream_model: nemo-abliter8
+    upstream_model: fast
     endpoint: http://127.0.0.1:18100/v1
     startup_timeout: 360
     idle_timeout_seconds: 600
@@ -455,7 +455,7 @@ Use this ID in routes or directly in `POST /v1/chat/completions`. For native Ant
 ```bash
 curl -fsS http://localhost:8000/v1/chat/completions \
   -H "Authorization: Bearer $AI_GATEWAY_API_KEY" -H 'Content-Type: application/json' \
-  -d '{"model":"nemo-abliter8","messages":[{"role":"user","content":"Answer 2+2 with a digit."}],"max_tokens":64}'
+  -d '{"model":"fast","messages":[{"role":"user","content":"Answer 2+2 with a digit."}],"max_tokens":64}'
 ```
 
 - Original v0.8.0 lacks the Mistral 5 dialect. Use the fork for Mistral 5 EXL3 v8 and supported FITQ 2.0 packs. MXFP4, NVFP4, STQ and GGUF-backed packs depend on each engine's architecture support. Standalone `.gguf` files still use llama.cpp. Basalt validates the actual tensors. Never edit pack metadata.

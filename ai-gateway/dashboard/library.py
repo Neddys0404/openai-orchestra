@@ -11,6 +11,8 @@ from urllib.parse import quote, unquote, urljoin, urlsplit
 
 import httpx
 
+from models.backends import pack_info
+
 SHARD = re.compile(r"-(\d{5})-of-(\d{5})\.gguf$", re.IGNORECASE)
 MAGIC = {".gguf": b"GGUF", ".basalt": b"BASALTMF"}
 
@@ -43,12 +45,15 @@ def catalog(root):
                 ]
             if not all(part.is_file() and not part.is_symlink() for part in parts):
                 continue
+            arch, engines = pack_info(p) if ext == ".basalt" else (None, ("llama.cpp",))
             rows.append(
                 dict(
                     path=p.relative_to(root).as_posix(),
                     size=sum(part.stat().st_size for part in parts),
                     engine="basalt" if ext == ".basalt" else "llama.cpp",
                     parts=len(parts),
+                    engines=list(engines),
+                    architecture=arch,
                 )
             )
     return sorted(rows, key=lambda row: row["path"].lower())

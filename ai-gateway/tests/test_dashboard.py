@@ -1,5 +1,7 @@
 import asyncio
 import hashlib
+import json
+import struct
 import os
 import sys
 import tempfile
@@ -28,7 +30,7 @@ class DashboardTests(unittest.IsolatedAsyncioTestCase):
         self.gguf = folder / "test.gguf"
         self.gguf.write_bytes(b"GGUF")
         self.pack = folder / "q.basalt"
-        self.pack.write_bytes(b"BASALTMF")
+        self.write_pack({"gguf_kv": {"general.architecture": "qwen4exp"}})
         self.config = self.root / "gateway.yaml"
         self.config.write_text(
             yaml.safe_dump(
@@ -72,6 +74,26 @@ class DashboardTests(unittest.IsolatedAsyncioTestCase):
         self.url = (
             "https://huggingface.co/org/repo/blob/main/sub/test.gguf?download=true"
         )
+
+    def write_pack(self, meta):
+        body = json.dumps(meta).encode()
+        header = b"BASALTMF" + struct.pack("<II", 2, 1)
+        row = b"meta".ljust(64, b"\0") + struct.pack("<QQ", 192, len(body))
+        self.pack.write_bytes(header.ljust(64, b"\0") + row.ljust(128, b"\0") + body)
+
+    def test_compatible_engines(self):
+        def engines():
+            return next(r["engines"] for r in catalog(self.models) if r["path"].endswith(".basalt"))
+
+        self.assertEqual(engines(), ["basalt", "basalt-abliter8"])
+        self.write_pack({"arch": "mistral5", "padding": "x" * 1100000})
+        self.assertEqual(engines(), ["basalt-abliter8"])
+        with self.assertRaisesRegex(ValueError, "Abliter8"):
+            self.control.definition("chat", Profile(path="folder with space/q.basalt"), catalog(self.models))
+        self.write_pack({"arch": "gemma4", "tensors": {"x": {"type": "FITQ_4"}}})
+        self.assertEqual(engines(), ["basalt-abliter8"])
+        self.write_pack({"arch": "unknown"})
+        self.assertEqual(engines(), [])
 
     def test_nested_models_and_shards(self):
         (self.models / "mmproj-F16.gguf").touch()
@@ -120,6 +142,22 @@ class DashboardTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(fork.basalt["model_options"]["ram-reserve-mib"], 3072)
         self.assertNotEqual(fork.endpoint, self.manager.models["chat"].endpoint)
         self.assertEqual(self.control.initial("nemo", fork)["variant"], fork.engine)
+
+    async def test_switch_engine_on_existing_id(self):
+        self.control.cfg["abliter8_executable"] = sys.executable
+        names = self.manager.registry.names()
+        endpoint = self.manager.models["chat"].endpoint
+        with patch.object(self.manager, "_listening", return_value=False):
+            for engine in ("basalt", "basalt-abliter8", "llama.cpp"):
+                profile = Profile(
+                    path="folder with space/test.gguf" if engine == "llama.cpp" else "folder with space/q.basalt",
+                    variant="basalt-abliter8" if engine == "basalt-abliter8" else "basalt",
+                )
+                await self.control.apply("chat", profile)
+                restored = ModelManager(self.config)
+                self.assertEqual(restored.registry.names(), names)
+                self.assertEqual(restored.models["chat"].engine, engine)
+                self.assertEqual(restored.models["chat"].endpoint, endpoint)
 
     async def test_profile_lock_restore_and_rollback(self):
         m = self.manager
@@ -384,7 +422,6 @@ class DashboardTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("auto_compact",self.manager.config)
 
     async def test_legacy_profile_migration(self):
-        import json
         self.control.path.write_text(json.dumps({"chat":{"path":"folder with space/q.basalt"}}))
         self.control.restore()
         self.assertEqual(ModelManager(self.config).registry.get("chat").engine,"basalt")

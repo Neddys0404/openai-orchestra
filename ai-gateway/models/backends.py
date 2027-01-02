@@ -3,6 +3,7 @@
 import json
 import os
 import struct
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -11,24 +12,57 @@ FORK = "basalt-abliter8"
 FORK_ROOT = "/opt/basalt-abliter8"
 
 
-def architecture(path):
-    """Read only the bounded metadata prefix from a v2 pack."""
+# Chat dialects in the two pinned releases. Standalone GGUF uses llama.cpp.
+COMMON_ARCHES = frozenset({
+    "deepseek41", "gemma4", "ernie55", "glm5next", "glm5-next", "hy4flash",
+    "hy_v4_flash", "inkling2", "qwen4exp", "qwen35", "qwen35moe",
+})
+FORK_ARCHES = {"mistral5", "museglimmer"}
+
+
+def pack_info(path):
+    """Cache only the compatibility result, invalidating it when the file changes."""
+    try:
+        stat = path.stat()
+        return _pack_info(path, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+    except (OSError, ValueError, AttributeError, TypeError, RecursionError):
+        return None, ()
+
+
+@lru_cache(maxsize=256)
+def _pack_info(path, inode, mtime, length):
     with path.open("rb") as stream:
         if stream.read(12) != b"BASALTMF\x02\0\0\0":
-            return None
+            return None, ()
         count = int.from_bytes(stream.read(4), "little")
         stream.seek(64)
         for _ in range(min(count, 512)):
             row = stream.read(128)
-            if row[:5] == b"meta\0":
-                offset, size = struct.unpack_from("<QQ", row, 64)
-                if offset >= path.stat().st_size or size > 1048576:
-                    return None
-                stream.seek(offset)
-                try:
-                    return json.loads(stream.read(size)).get("arch")
-                except (ValueError, AttributeError):
-                    return None
+            if len(row) != 128:
+                break
+            if row[:5] != b"meta\0":
+                continue
+            offset, size = struct.unpack_from("<QQ", row, 64)
+            if offset + size > length or size > 64 * 1024 * 1024:
+                break
+            stream.seek(offset)
+            meta = json.loads(stream.read(size))
+            arch = meta.get("arch") or meta.get("gguf_kv", {}).get("general.architecture")
+            if arch in FORK_ARCHES:
+                return arch, (FORK,)
+            if arch not in COMMON_ARCHES:
+                break
+            name = str(meta.get("name", "")).upper()
+            if ("EXL3" in name or "FITQ" in name or "exl3_codebook" in meta
+                    or any(str(t.get("type", "")).upper().startswith(("EXL3", "FITQ"))
+                           for t in meta.get("tensors", {}).values())):
+                return arch, (FORK,)
+            return arch, ("basalt", FORK)
+    return None, ()
+
+
+def architecture(path):
+    return pack_info(path)[0]
 
 
 async def probe(model, client):

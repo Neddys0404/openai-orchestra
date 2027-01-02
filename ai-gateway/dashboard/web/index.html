@@ -97,10 +97,7 @@
             <article class="card library">
               <div class="flex">
                 <h2>Model library</h2>
-                <div class="filters">
-                  <button class="active" data-filter="">All</button
-                  ><button data-filter="llama.cpp">GGUF</button><button data-filter="basalt">Basalt</button>
-                </div>
+                <span id="libraryEngine"></span>
               </div>
               <div class="search">
                 <i data-icon="search"></i
@@ -126,6 +123,17 @@
                 <button class="text" id="renameModel">Rename</button>
                 <button class="text" id="newModel"><i data-icon="plus"></i>Add ID</button>
               </div>
+              <div class="fields engine-choice">
+                <label>Inference engine
+                  <select id="runtime">
+                    <option value="llama.cpp">llama.cpp</option>
+                    <option value="basalt">Basalt (Original)</option>
+                    <option value="basalt-abliter8">Basalt (Abliter8 Fork)</option>
+                  </select>
+                </label>
+                <label>Model file<select id="weights"></select></label>
+              </div>
+              <p id="engineHint"></p>
               <p id="noSlot" hidden>Select a file and add an ID to serve your first model.</p>
               <form id="settings">
                 <div class="chosen">
@@ -148,12 +156,6 @@
                   <label class="gguf"
                     >CPU threads<input name="threads" type="number" min="1" max="1024" placeholder="Auto"
                   /></label>
-                  <label class="basalt" title="Choose the runtime for this model ID">
-                    Engine<select name="variant">
-                      <option value="basalt">Basalt (Original)</option>
-                      <option value="basalt-abliter8">Basalt (Abliter8 Fork)</option>
-                    </select>
-                  </label>
                   <label class="basalt"
                     >GPU device<input name="gpu" type="number" min="0" max="63" required
                   /></label>

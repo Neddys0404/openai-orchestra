@@ -1116,3 +1116,19 @@ button.danger {
   gap: 8px;
   margin-bottom: 12px;
 }
+
+.engine-choice {
+  margin-top: 16px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+}
+.engine-choice select {
+  width: 100%;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+#engineHint {
+  margin: 10px 0 16px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: #53535d;
+}
