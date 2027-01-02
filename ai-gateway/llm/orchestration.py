@@ -318,7 +318,7 @@ class Chat:
                     event(f"Vision compaction started model={name} image={index}")
                     try:
                         options = {}
-                        if self.manager.registry.get(name).engine == "basalt":
+                        if self.manager.registry.get(name).is_basalt:
                             options["reasoning_effort"] = "none"
                         description = await asyncio.wait_for(
                             self.internal(

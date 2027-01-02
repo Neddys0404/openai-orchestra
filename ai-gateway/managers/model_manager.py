@@ -146,7 +146,7 @@ class ModelManager:
                 if (
                     proc
                     and proc.poll() is None
-                    and model.engine == "basalt"
+                    and model.is_basalt
                     and model_name in self.coordinator.unloaded
                 ):
                     async with httpx.AsyncClient(
@@ -200,7 +200,7 @@ class ModelManager:
     async def _start(self, model):
         name = model.name
         info = self.states[name]
-        if not model.start_command and not (model.engine == "basalt" and model.basalt):
+        if not model.start_command and not (model.is_basalt and model.basalt):
             raise RuntimeError(f"External model {name} is {info['state']}")
         await self.unload_model(name)
         started = time.monotonic()
@@ -212,7 +212,7 @@ class ModelManager:
                 raise RuntimeError(
                     f"Invalid {model.engine} settings or missing model/config file for {name}"
                 ) from exc
-            if model.engine == "basalt" and await asyncio.to_thread(
+            if model.is_basalt and await asyncio.to_thread(
                 self._listening, model
             ):
                 raise RuntimeError(f"Basalt port occupied for {name}")
@@ -229,7 +229,7 @@ class ModelManager:
                     continue
                 resident = self.models[other]
                 if resident.persistent and (
-                    resident.engine == "basalt" or resident.reserves_gpu
+                    resident.is_basalt or resident.reserves_gpu
                 ):
                     raise RuntimeError(
                         f"Persistent model {other} reserves the GPU. Unload it before switching."
@@ -257,6 +257,11 @@ class ModelManager:
             async def wait_for_model():
                 while True:
                     if process.poll() is not None:
+                        if model.is_basalt and process.returncode in (-9, 137):
+                            raise RuntimeError(
+                                f"{name} was killed. Check system RAM and OOM logs. "
+                                "Reduce context, disable vision or increase the RAM reserve."
+                            )
                         raise RuntimeError(
                             f"{name} exited with code {process.returncode}. Check engine stderr."
                         )
@@ -374,7 +379,7 @@ class ModelManager:
             else:
                 raise RuntimeError(f"Process group still present for {model.name}")
         process.wait(timeout=5)
-        if model.engine == "basalt":
+        if model.is_basalt:
             for _ in range(50):
                 if not cls._listening(model):
                     break

@@ -17,6 +17,7 @@ from pydantic import BaseModel, Field
 from managers.router_manager import AutoCompact
 
 from .control import Control, Profile
+from .telemetry import telemetry
 from .settings import fingerprint, rotate_key, state_directory
 
 
@@ -66,9 +67,11 @@ def create_site(control, key):
     @site.get("/api/state")
     async def state():
         snapshot = control.snapshot(await asyncio.to_thread(control.inventory))
+        health = control.manager.health()
         return dict(
             **snapshot,
-            health=control.manager.health(),
+            health=health,
+            telemetry=await telemetry(control.manager, health),
             events=list(control.events.rows),
             jobs=list(control.downloads.jobs.values())[::-1],
         )

@@ -2,7 +2,7 @@
 
 OpenAI Orchestra gives clients one OpenAI-compatible API for local **llama.cpp**, local **Basalt** and **remote** models. Clients can choose a model directly or use Auto Compact Mode with up to 16 optional reasoning layers before a fixed execution model. Orchestra starts managed servers on demand, queues requests and releases GPU resources when switching models.
 
-[Quick start](#quick-start) · [Dashboard](#model-dashboard) · [Engine selection](#choose-an-engine-in-configyaml) · [Auto Compact](#auto-compact-mode-and-migration) · [Vision compaction](#image-descriptions-for-auto) · [Reasoning layers](#reasoning-layers) · [Reasoning profiles](#multiple-auto-modes-reasoning-profiles) · [Workflow reviews](#tool-workflow-and-verification) · [Routing](#switch-engines-without-changing-clients) · [Basalt installation](#install-basalt-and-qwen4) · [API](#use-the-api) · [Optional GPU leases](#optional-gpu-leases) · [Docker](#docker) · [Services](#persistent-services) · [Troubleshooting](#troubleshooting)
+[Quick start](#quick-start) · [Dashboard](#model-dashboard) · [Engine selection](#choose-an-engine-in-configyaml) · [Auto Compact](#auto-compact-mode-and-migration) · [Vision compaction](#image-descriptions-for-auto) · [Reasoning layers](#reasoning-layers) · [Reasoning profiles](#multiple-auto-modes-reasoning-profiles) · [Workflow reviews](#tool-workflow-and-verification) · [Routing](#switch-engines-without-changing-clients) · [Both Basalt variants](#run-both-basalt-variants) · [Basalt installation](#install-basalt-and-qwen4) · [API](#use-the-api) · [Optional GPU leases](#optional-gpu-leases) · [Docker](#docker) · [Services](#persistent-services) · [Troubleshooting](#troubleshooting)
 
 ## Quick start
 
@@ -81,7 +81,7 @@ dashboard:
 ### Switch models and edit launch parameters
 
 1. Select an **API model ID** in Launch settings. Existing IDs must be managed local models on `localhost` or `127.0.0.1` with an explicit port. The classifier is editable like other local models. **Rename** unloads the model and updates references, including Auto Compact and routes. Update clients that directly use the old ID. External servers stay outside launch control.
-2. Search the **Model library** and choose a file. Orchestra scans nested directories, groups complete split GGUF sets and hides projector files, symlinks and partial downloads. File extensions select llama.cpp or Basalt. Check that the weights are compatible with the engine before loading.
+2. Search the **Model library** and choose a file. Orchestra scans nested directories, groups complete split GGUF sets and hides projector files, symlinks and partial downloads. GGUF selects llama.cpp. For Basalt packs choose the original or Abliter8 in **Engine**. Check that the weights are compatible with the engine before loading.
 3. Adjust context length, idle timeout and engine parameters. GGUF supports GPU layers, CPU threads, batch size and an optional adjacent `mmproj*.gguf`. Basalt supports GPU index, KV format and dynamic vision. Advanced settings also supply sampling defaults. Explicit API request values take priority. Changing files builds a new profile. Review the settings before saving, especially if the YAML uses custom engine flags.
 4. **Save** unloads the selected managed server and applies the new profile on next request. **Save & load** also starts the engine immediately and restores the previous definition if startup fails. Changes wait for active requests and streams. The square stop button unloads the selected managed process. **Restore original** reverts to the profile before the first edit.
 
@@ -130,6 +130,7 @@ Set **`models.<public-id>.engine`** for each model. You can mix engines in one f
 | What you want | Engine | How Orchestra connects |
 | --- | --- | --- |
 | Load a local GGUF | `llama.cpp` | Launches `start_command` if the endpoint is unavailable |
+| Load NemoChonk EXL3 | `basalt-abliter8` | [Use the fork](#run-both-basalt-variants) with its own binary and the shared model directory |
 | Load a local Qwen4 pack | `basalt` | Generates a private v2 config from the nested `basalt` block and runs `basalt serve` |
 | Use an existing OpenAI-compatible server | `remote` | Connects to `endpoint` without launching a process |
 | Use an existing Basalt server | `basalt` | Omit the nested block and `start_command`. The alias must already be loaded |
@@ -407,6 +408,60 @@ Rules:
 - The chat and completion semaphore limits admitted requests. One shared lock serializes inference. Streams retain the lock through completion or disconnect.
 - A new managed launch stops other nonpersistent servers first. Idle checks run every five seconds. Per-model `idle_timeout_seconds` overrides the gateway setting. Graceful shutdown stops owned process groups. Externally started servers remain under operator control.
 - Set `cpu_only: true` for a CPU compactor on a separate port to hide CUDA devices and avoid evicting the GPU model on launch. Set `persistent: true` to keep it warm. Persistent GPU models can prevent another model from fitting. A persistent Basalt process blocks other managed answer-model launches. Explicit CPU-only servers stay running. CPU-only jobs keep them loaded.
+
+## Run both Basalt variants
+
+| Dashboard engine | Engine ID | Pinned Linux x64 runtime | Installation |
+| --- | --- | --- | --- |
+| Basalt (Original) | `basalt` | [jesdga95 v0.8.0](https://github.com/jesdga95/basalt/tree/v0.8.0) | `/opt/basalt` |
+| Basalt (Abliter8 Fork) | `basalt-abliter8` | [abliter8-ai v0.10.0-abliter8.3](https://github.com/abliter8-ai/basalt/tree/v0.10.0-abliter8.3) | `/opt/basalt-abliter8` |
+
+Choose one Compose overlay. Use `compose.basalt.yaml` for original only, `compose.abliter8.yaml` for fork only or `compose.both-basalt.yaml` for both. Keep any existing dashboard bindings, private GPU lease overlay and secrets. For a combined installation run
+
+```bash
+files=(-f docker-compose.yml.gpu -f compose.both-basalt.yaml -f compose.dashboard.yaml)
+docker compose "${files[@]}" build ai-gateway
+docker compose "${files[@]}" run --rm ai-gateway /opt/basalt/bin/basalt doctor
+docker compose "${files[@]}" run --rm ai-gateway /opt/basalt-abliter8/bin/basalt doctor
+docker compose "${files[@]}" up -d --no-build --wait
+```
+
+Each build stage verifies its own release SHA-256 and installs its own locked Python environment. To update one variant, change only its archive URL and verified checksum in `Dockerfile.gpu`, then rebuild the selected target and run both checks. Recreating the shared gateway interrupts requests. Both engines read the same `/models` mount. Each managed process gets a private configuration, and the fork uses a separate home for caches. For native installs follow the [fork release guide](https://github.com/abliter8-ai/basalt/blob/v0.10.0-abliter8.3/docs/install.md) in a separate directory. Set `dashboard.abliter8_executable` and `dashboard.abliter8_directory` for a custom installation. The original keys remain unchanged.
+
+### NemoChonk with Abliter8
+
+Select the existing pack in **Model library**, choose **Basalt (Abliter8 Fork)** and use **Add ID** to keep your current ID unchanged. Choose FP8, disable vision, and start at 8192. Under **Advanced parameters**, a speculative window of 6 verifies up to five drafts. Set 0 to disable drafting. Blank controls use engine defaults. Use separate IDs and ports for different runtimes, even when sharing weights. Stop a pinned GPU model before starting another. Saving persists the engine and parameters in the local YAML. To configure manually, merge this entry under `models` using a free loopback port.
+
+```yaml
+models:
+  nemo-abliter8:
+    engine: basalt-abliter8
+    upstream_model: nemo-abliter8
+    endpoint: http://127.0.0.1:18100/v1
+    startup_timeout: 360
+    idle_timeout_seconds: 600
+    defaults: {temperature: 1.0, top_p: 1.0, min_p: 0.005}
+    basalt:
+      executable: /opt/basalt-abliter8/bin/basalt
+      model_path: /models/downloads/abliter8-ai/NemoChonk-Nano-95B-A7B-GSQ-RCO-EXL3-Basalt/main/nemochonk-nano-gsq-rco-exl3-3.16bpw.basalt
+      gpu: 0
+      kv: fp8
+      max_context: 8192
+      model_options: {spec: 6, fit-max-tokens: true}
+```
+
+Use this ID in routes or directly in `POST /v1/chat/completions`. For native Anthropic Messages use `POST /v1/messages` with an explicit Basalt ID, `max_tokens`, `messages` and the gateway bearer key or `x-api-key`. Native streaming uses Anthropic events. Auto routing remains on the OpenAI endpoint.
+
+```bash
+curl -fsS http://localhost:8000/v1/chat/completions \
+  -H "Authorization: Bearer $AI_GATEWAY_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"model":"nemo-abliter8","messages":[{"role":"user","content":"Answer 2+2 with a digit."}],"max_tokens":64}'
+```
+
+- Original v0.8.0 lacks the Mistral 5 dialect. Use the fork for Mistral 5 EXL3 v8 and supported FITQ 2.0 packs. MXFP4, NVFP4, STQ and GGUF-backed packs depend on each engine's architecture support. Standalone `.gguf` files still use llama.cpp. Basalt validates the actual tensors. Never edit pack metadata.
+- Mistral 5 supports FP8 or INT8 KV. Automatic placement uses GPU, RAM and disk. A large file can run with less VRAM than its size. On a 16 GiB RTX 5060 Ti with 30 GiB system RAM, short chat requests passed at 8192, 32768, 65536 and 131072 configured context with this 3.16 bpw pack. Full-length prompts need separate testing. Expect disk traffic and slower cold starts.
+- Check **Gateway activity** for available memory and per-request readings. Keep expert counts automatic initially. If memory is tight, reduce context, turn off vision or drafting, increase RAM or VRAM reserves and inspect the engine log in Docker output. A forced termination can indicate host memory pressure. Explicit expert counts must fit. RAM residency budgets and prompt checkpoint counts are architecture-dependent. See the [fork flag reference](https://github.com/abliter8-ai/basalt/blob/v0.10.0-abliter8.3/docs/configuration/index.md).
+- For optional Mistral 5 runtime ablation, place a trusted compatible `.safetensors` sidecar beside the pack and enter its filename on a separate fork ID. This applies the edit to every request on that ID. Leave blank for stock behavior. No second copy of the weights is needed.
 
 ## Install Basalt and Qwen4
 

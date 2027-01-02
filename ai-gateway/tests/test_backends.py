@@ -1,7 +1,9 @@
 import asyncio
 import json
 from pathlib import Path
+import struct
 import sys
+from dataclasses import replace
 import tempfile
 import unittest
 from unittest.mock import AsyncMock, patch
@@ -84,6 +86,58 @@ class BackendTests(unittest.IsolatedAsyncioTestCase):
         self.b.basalt["extra_args"] = ["--idle-unload", "5"]
         with self.assertRaises(ValueError):
             launch(self.b, self.root)
+
+    def test_mistral_requires_fork_and_isolated_launch(self):
+        meta = b'{"arch":"mistral5"}'
+        header = b"BASALTMF" + struct.pack("<II", 2, 1)
+        row = b"meta".ljust(64, b"\0") + struct.pack("<QQ", 192, len(meta))
+        self.pack.write_bytes(header.ljust(64, b"\0") + row.ljust(128, b"\0") + meta)
+        with self.assertRaisesRegex(RuntimeError, "Abliter8"):
+            launch(self.b, self.root)
+        fork = replace(self.b, engine="basalt-abliter8")
+        command, options = launch(fork, self.root)
+        self.assertEqual(command[0], "/opt/basalt-abliter8/bin/basalt")
+        self.assertTrue(options["env"]["HOME"].endswith("/basalt-abliter8"))
+        self.assertEqual(self.b.engine, "basalt")
+        with self.assertRaises(ValueError):
+            fork.prepare({"n": 2})
+
+    async def test_messages_stream_and_credentials(self):
+        from api import auth
+        from app import app
+
+        manager = self.m
+        manager.config["gateway"]["api_key"] = "test-secret"
+        manager.replace_model(replace(self.b, engine="basalt-abliter8"))
+        client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        )
+        real = httpx.AsyncClient
+
+        def handler(req):
+            self.assertEqual(req.url.path, "/v1/messages")
+            self.assertEqual(json.loads(req.content)["model"], "q")
+            self.assertNotIn("x-api-key", req.headers)
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"},
+                content=b"event: message_stop\ndata: {}\n\n"
+            )
+
+        with (
+            patch.object(auth, "model_manager", manager),
+            patch.object(openai, "model_manager", manager),
+            patch.object(manager, "get_endpoint", AsyncMock(return_value=self.b.endpoint)),
+            patch.object(httpx, "AsyncClient", side_effect=lambda **kw: real(
+                transport=httpx.MockTransport(handler), **kw
+            )),
+        ):
+            async with client:
+                body = {"model": "b", "stream": True}
+                self.assertEqual((await client.post("/v1/messages", json=body)).status_code, 401)
+                result = await client.post("/v1/messages", json=body, headers={"x-api-key": "test-secret"})
+                self.assertEqual(result.status_code, 200)
+                self.assertIn("message_stop", result.text)
+                self.assertFalse(manager._request_lock.locked())
 
     async def test_readiness(self):
         status = {"value": "loading"}

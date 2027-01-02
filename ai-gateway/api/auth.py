@@ -12,6 +12,8 @@ def authorize(request: Request) -> None:
     gateway_config = model_manager.config.get("gateway", {})
     api_key = gateway_config.get("api_key")
     authorization = request.headers.get("authorization", "")
+    if not authorization and request.headers.get("x-api-key") and request.scope.get("path") == "/v1/messages":
+        authorization = "Bearer " + request.headers["x-api-key"]
     if model_manager.api_digest:
         if not authorization.startswith("Bearer ") or not hmac.compare_digest(
             fingerprint(authorization[7:]), model_manager.api_digest

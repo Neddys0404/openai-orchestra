@@ -2,12 +2,37 @@
 
 import json
 import os
+import struct
 from pathlib import Path
 from urllib.parse import urlsplit
 
 
+FORK = "basalt-abliter8"
+FORK_ROOT = "/opt/basalt-abliter8"
+
+
+def architecture(path):
+    """Read only the bounded metadata prefix from a v2 pack."""
+    with path.open("rb") as stream:
+        if stream.read(12) != b"BASALTMF\x02\0\0\0":
+            return None
+        count = int.from_bytes(stream.read(4), "little")
+        stream.seek(64)
+        for _ in range(min(count, 512)):
+            row = stream.read(128)
+            if row[:5] == b"meta\0":
+                offset, size = struct.unpack_from("<QQ", row, 64)
+                if offset >= path.stat().st_size or size > 1048576:
+                    return None
+                stream.seek(offset)
+                try:
+                    return json.loads(stream.read(size)).get("arch")
+                except (ValueError, AttributeError):
+                    return None
+
+
 async def probe(model, client):
-    if model.engine != "basalt":
+    if not model.is_basalt:
         response = await client.get(model.endpoint + model.health_path)
         if response.status_code in (401, 403):
             raise RuntimeError("Upstream authentication failed")
@@ -55,15 +80,20 @@ async def probe(model, client):
 def launch(model, directory):
     cfg = model.basalt
     options = {}
-    if model.engine == "basalt":
+    fork = model.engine == FORK
+    if model.is_basalt:
         if cfg.get("working_directory"):
             options["cwd"] = Path(cfg["working_directory"]).expanduser().resolve()
-        options["env"] = {**os.environ, **cfg.get("env", {})}
+        env = os.environ.copy()
+        if fork:
+            env["HOME"] = str(Path.home() / ".cache" / FORK)
+            env["PATH"] = FORK_ROOT + "/bin:" + env.get("PATH", "")
+        options["env"] = {**env, **cfg.get("env", {})}
     if model.start_command:
         return model.start_command, dict(
             options, shell=isinstance(model.start_command, str)
         )
-    if model.engine != "basalt" or not cfg:
+    if not model.is_basalt or not cfg:
         raise RuntimeError(f"External model {model.name} unavailable")
     allowed = {
         "working_directory",
@@ -135,6 +165,8 @@ def launch(model, directory):
         raise ValueError("Basalt endpoint or alias mismatch")
     if not (path.parent / entry["model"]).is_file():
         raise ValueError("Missing Basalt model file")
+    if not fork and architecture(path.parent / entry["model"]) == "mistral5":
+        raise RuntimeError("Mistral 5 requires Basalt (Abliter8 Fork) instead of original v0.8.0")
     reserved = {
         "idle-sleep",
         "idle-unload",
@@ -155,7 +187,7 @@ def launch(model, directory):
     ):
         raise ValueError("Invalid or conflicting Basalt extra_args")
     command = [
-        os.path.expanduser(cfg.get("executable", "basalt")),
+        os.path.expanduser(cfg.get("executable", FORK_ROOT + "/bin/basalt" if fork else "basalt")),
         "serve",
         "--config",
         str(path),

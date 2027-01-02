@@ -148,6 +148,12 @@
                   <label class="gguf"
                     >CPU threads<input name="threads" type="number" min="1" max="1024" placeholder="Auto"
                   /></label>
+                  <label class="basalt" title="Choose the runtime for this model ID">
+                    Engine<select name="variant">
+                      <option value="basalt">Basalt (Original)</option>
+                      <option value="basalt-abliter8">Basalt (Abliter8 Fork)</option>
+                    </select>
+                  </label>
                   <label class="basalt"
                     >GPU device<input name="gpu" type="number" min="0" max="63" required
                   /></label>
@@ -170,6 +176,17 @@
                 <details>
                   <summary>Advanced parameters</summary>
                   <div class="fields">
+                    <label class="fork" title="0 disables drafting. 6 verifies up to five drafts plus one anchor.">Speculative window<input name="spec" type="number" min="0" max="32" step="1" placeholder="Auto" /></label>
+                    <label class="fork" title="Minimum probability relative to the most likely token.">Min P<input name="min_p" type="number" min="0" max="1" step="any" placeholder="Auto" /></label>
+                    <label class="fork" title="Leave system RAM available when automatically placing experts.">RAM reserve (MiB)<input name="ram_reserve_mib" type="number" min="512" max="1048576" step="1" placeholder="Auto" /></label>
+                    <label class="fork" title="Memory left free for other GPU operations.">VRAM reserve (MiB)<input name="vram_reserve_mib" type="number" min="0" max="1048576" step="1" placeholder="Auto" /></label>
+                    <label class="fork" title="Limit RAM residency on supported architectures. Leave blank for automatic placement.">RAM experts (GiB)<input name="resident_budget_gib" type="number" min="1" max="1024" step="1" placeholder="Auto" /></label>
+                    <label class="fork" title="Exact expert count. Leave blank to fit available VRAM.">GPU expert slots<input name="expert_cache" type="number" min="0" max="100000" step="1" placeholder="Auto" /></label>
+                    <label class="fork" title="Cached prefixes on supported models. 0 disables checkpoints.">Prompt checkpoints<input name="prompt_cache" type="number" min="0" max="64" step="1" placeholder="Auto" /></label>
+                    <label class="fork" title="Default reasoning effort where the model supports it">Reasoning effort<select name="reasoning_effort">
+                      <option value="">Default</option><option>none</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option>
+                    </select></label>
+                    <label class="fork" title="Optional Mistral 5 sidecar in the model folder. Applies to all requests for this ID.">Ablation file (all requests)<input name="ablate" placeholder="Off · .safetensors" /></label>
                     <label
                       >Temperature<input
                         name="temperature"
@@ -376,6 +393,7 @@
               </button>
             </div>
           </div>
+          <p id="telemetry"></p>
           <div id="events"></div>
         </article>
       </main>

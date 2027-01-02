@@ -29,6 +29,7 @@ from managers.router_manager import (
     settings,
     text_models,
 )
+from models.backends import FORK, FORK_ROOT, architecture
 from models.registry import ModelDefinition, ModelRegistry
 
 from .config import document, save
@@ -91,6 +92,16 @@ def command_args(model):
 class Profile(BaseModel):
     model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
     path: str = Field(min_length=1, max_length=2048)
+    variant: Literal["basalt", "basalt-abliter8"] = "basalt"
+    spec: int | None = Field(None, ge=0, le=32)
+    min_p: float | None = Field(None, ge=0, le=1)
+    vram_reserve_mib: int | None = Field(None, ge=0, le=1048576)
+    ram_reserve_mib: int | None = Field(None, ge=512, le=1048576)
+    resident_budget_gib: int | None = Field(None, ge=1, le=1024)
+    expert_cache: int | None = Field(None, ge=0, le=100000)
+    prompt_cache: int | None = Field(None, ge=0, le=64)
+    reasoning_effort: Literal["none","low","medium","high","xhigh","max"] | None = None
+    ablate: str | None = Field(None, max_length=1024)
     context: int = Field(8192, ge=128, le=1048576)
     layers: int = Field(99, ge=0, le=999)
     threads: int | None = Field(None, ge=1, le=1024)
@@ -103,6 +114,10 @@ class Profile(BaseModel):
     idle: int = Field(600, ge=0, le=604800)
     vision: bool = False
     persistent: bool = False
+
+
+FORK_OPTIONS = ("spec", "vram_reserve_mib", "ram_reserve_mib", "resident_budget_gib",
+                "expert_cache", "prompt_cache", "reasoning_effort")
 
 
 class Events(logging.Handler):
@@ -490,6 +505,8 @@ class Control:
             raise ValueError("Model is outside the library.")
         port = urlsplit(old.endpoint).port
         defaults = dict(old.defaults)
+        if old.engine == FORK:
+            defaults.pop("min_p", None)
         for key in ("temperature", "top_p", "top_k"):
             if getattr(p, key) is not None:
                 defaults[key] = getattr(p, key)
@@ -503,26 +520,50 @@ class Control:
             health_path="/models",
         )
         if path.suffix.lower() == ".basalt":
+            fork = p.variant == FORK
+            key = "abliter8" if fork else "basalt"
+            prior = old.basalt if old.engine == p.variant else {}
+            binary = FORK_ROOT + "/bin/basalt" if fork else "basalt"
+            options = {"fit-max-tokens": True}
             settings = {
-                "executable": self.cfg.get(
-                    "basalt_executable", old.basalt.get("executable", "basalt")
-                ),
+                "executable": self.cfg.get(key + "_executable", prior.get("executable", binary)),
                 "model_path": str(path),
                 "max_context": p.context,
                 "gpu": p.gpu,
                 "kv": p.kv,
-                "model_options": {"fit-max-tokens": True},
+                "model_options": options,
             }
+            arch = architecture(path)
+            if arch == "mistral5":
+                if not fork:
+                    raise ValueError("Mistral 5 requires Basalt (Abliter8 Fork).")
+                if p.kv not in ("fp8", "int8") or p.context < 1024:
+                    raise ValueError("Mistral 5 requires FP8 or INT8 and at least 1024 context tokens.")
             if p.vision:
-                settings["model_options"]["vision"] = "dynamic"
-            cwd = self.cfg.get("basalt_directory", old.basalt.get("working_directory"))
+                options["vision"] = "dynamic"
+            if fork:
+                for field in FORK_OPTIONS:
+                    value = getattr(p, field)
+                    if value is not None:
+                        options[field.replace("_", "-")] = value
+                if p.min_p is not None:
+                    defaults["min_p"] = p.min_p
+                if p.ablate:
+                    sidecar = (path.parent / p.ablate).resolve()
+                    if (arch != "mistral5" or sidecar.parent != path.parent
+                            or sidecar.name != p.ablate or sidecar.suffix != ".safetensors"
+                            or not sidecar.is_file()):
+                        raise ValueError("Choose an adjacent Mistral 5 .safetensors sidecar filename.")
+                    options["ablate"] = str(sidecar)
+                    options["ablate-mode"] = "all"
+            cwd = self.cfg.get(key + "_directory", prior.get("working_directory"))
             if cwd:
                 settings["working_directory"] = cwd
             if not shutil.which(os.path.expanduser(settings["executable"])):
                 raise ValueError(
-                    "Basalt executable is unavailable. Check dashboard.basalt_executable."
+                    f"{p.variant} unavailable. Check dashboard.{key}_executable."
                 )
-            return replace(base, engine="basalt", start_command=None, basalt=settings)
+            return replace(base, engine=p.variant, start_command=None, basalt=settings)
         initial = self.initial(name)
         same_file = initial and initial["path"] == p.path and old.engine == "llama.cpp"
         if old.api_key_env:
@@ -708,15 +749,25 @@ class Control:
 
     def initial(self, name, model=None):
         model = model or self.original[name]
-        if model.engine == "basalt":
+        if model.is_basalt:
             cfg = model.basalt
             path = cfg.get("model_path", "")
             values = dict(
                 context=cfg.get("max_context", 8192),
                 gpu=cfg.get("gpu", 0),
                 kv=cfg.get("kv", "int8"),
-                vision=bool(cfg.get("model_options", {}).get("vision")),
+                vision=cfg.get("model_options", {}).get("vision") not in (None, "off", False),
+                variant=model.engine,
             )
+            if model.engine == FORK:
+                options = cfg.get("model_options", {})
+                for field in FORK_OPTIONS:
+                    value = options.get(field.replace("_", "-"))
+                    if value != "auto":
+                        values[field] = value
+                values["min_p"] = model.defaults.get("min_p")
+                if options.get("ablate"):
+                    values["ablate"] = Path(options["ablate"]).name
         else:
             args = command_args(model)
 

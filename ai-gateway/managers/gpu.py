@@ -137,7 +137,7 @@ class Coordinator:
                 if proc.poll() is not None or not self.gpu(name):
                     continue
                 model = m.models[name]
-                if model.engine != "basalt" or urlsplit(
+                if not model.is_basalt or urlsplit(
                     model.endpoint
                 ).hostname not in {"localhost", "127.0.0.1", "::1"}:
                     raise RuntimeError("Unsupported resident backend")

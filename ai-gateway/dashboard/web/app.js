@@ -230,6 +230,10 @@ function choose(path) {
     layers: 99,
     gpu: 0,
     kv: "int8",
+    variant: "basalt",
+    ...(/nemochonk/i.test(selected) && file?.engine === "basalt"
+      ? {variant: "basalt-abliter8", kv: "fp8", spec: 6, min_p: 0.005, top_p: 1, temperature: 1}
+      : {}),
     idle: 600,
   };
   const source = current?.path === selected ? current : baseline;
@@ -240,12 +244,23 @@ function choose(path) {
   }
   $("chosen").textContent = filename(selected) || "Select a model";
   $("chosen").title = selected;
-  $("engine").textContent = file ? file.engine + " · " + size(file.size) : "File unavailable";
+  variantChanged();
   all(".basalt").forEach((x) => (x.hidden = file?.engine !== "basalt"));
   all(".gguf").forEach((x) => (x.hidden = file?.engine === "basalt"));
   renderLibrary(true);
   controls();
 }
+function variantChanged() {
+  const file = data.files.find((f) => f.path === selected);
+  const variant = $("settings").elements.variant;
+  if (!variant.value) variant.value = "basalt";
+  const basalt = file?.engine === "basalt";
+  const fork = basalt && variant.value === "basalt-abliter8";
+  all(".fork").forEach((x) => x.hidden = !fork);
+  const label = basalt ? variant.selectedOptions[0].textContent : file?.engine;
+  $("engine").textContent = file ? label + " · " + size(file.size) : "File unavailable";
+}
+$("settings").elements.variant.onchange = variantChanged;
 function controls() {
   const name = $("slot").value,
     slot = data.slots[name],
@@ -276,6 +291,7 @@ function renderStats() {
   const h = data.health,
     gb = data.disk,
     gguf = data.files.filter((f) => f.engine === "llama.cpp").length;
+  $("telemetry").textContent = data.telemetry || "";
   $("count").textContent = data.files.length;
   $("formats").textContent = gguf + " GGUF · " + (data.files.length - gguf) + " Basalt";
   $("running").textContent = h.managed_models.length;
@@ -445,12 +461,12 @@ setInterval(refresh, 2000);
 function currentProfile() {
   const profile = { path: selected };
   for (const f of $("settings").elements)
-    if (f.name)
+    if (f.name && !f.closest(".fork[hidden]"))
       profile[f.name] =
         f.type === "checkbox"
           ? f.checked
-          : f.name === "kv"
-            ? f.value
+          : f.tagName === "SELECT" || f.type === "text"
+            ? f.value || null
             : f.value === ""
               ? null
               : Number(f.value);

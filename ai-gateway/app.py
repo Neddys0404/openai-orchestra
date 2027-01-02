@@ -83,7 +83,7 @@ class RequestSizeLimit:
 
         request = Request(scope)
         path = scope["path"].removeprefix(scope.get("root_path", ""))
-        limit = MAX_CHAT_BODY if path == "/v1/chat/completions" else MAX_BODY_SIZE
+        limit = MAX_CHAT_BODY if path in ("/v1/chat/completions", "/v1/messages") else MAX_BODY_SIZE
         detail = f"Request body too large. Maximum allowed is {limit} bytes."
         try:
             declared = int(request.headers.get("content-length", "0"))

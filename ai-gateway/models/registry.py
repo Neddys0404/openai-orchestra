@@ -22,6 +22,10 @@ class ModelDefinition:
     idle_timeout_seconds: float | None = None
     api_key_env: str | None = None
 
+    @property
+    def is_basalt(self):
+        return self.engine in ("basalt", "basalt-abliter8")
+
     def headers(self):
         if not self.api_key_env:
             return {}
@@ -32,12 +36,12 @@ class ModelDefinition:
 
     def prepare(self, payload):
         body = {**self.defaults, **payload, "model": self.upstream_model or self.name}
-        if self.engine == "basalt" and body.get("n") not in (None, 1):
+        if self.is_basalt and body.get("n") not in (None, 1):
             raise ValueError("Basalt supports only n=1")
         return body
 
     def __post_init__(self):
-        if self.engine not in ("remote", "llama.cpp", "basalt") or (
+        if self.engine not in ("remote", "llama.cpp", "basalt", "basalt-abliter8") or (
             self.engine == "remote" and self.start_command
         ):
             raise ValueError(f"Invalid engine or startup command for {self.name}")
@@ -46,9 +50,9 @@ class ModelDefinition:
         ):
             raise ValueError(f"Invalid defaults for {self.name}")
         if not isinstance(self.basalt, dict) or (
-            self.basalt and self.engine != "basalt"
+            self.basalt and not self.is_basalt
         ):
-            raise ValueError("basalt settings require engine basalt")
+            raise ValueError("basalt settings require a Basalt engine")
         if self.idle_timeout_seconds is not None and (
             not isinstance(self.idle_timeout_seconds, (int, float))
             or self.idle_timeout_seconds < 0

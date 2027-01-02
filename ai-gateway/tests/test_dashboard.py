@@ -108,6 +108,19 @@ class DashboardTests(unittest.IsolatedAsyncioTestCase):
             )
             self.assertIn(response.status_code, (409, 422))
 
+    async def test_independent_fork_profile(self):
+        self.control.cfg["abliter8_executable"] = sys.executable
+        profile = Profile(path="folder with space/q.basalt", variant="basalt-abliter8",
+                          spec=6, kv="fp8", min_p=0.005, ram_reserve_mib=3072)
+        await self.control.create("nemo", profile)
+        fork = ModelManager(self.config).models["nemo"]
+        self.assertEqual(fork.engine, "basalt-abliter8")
+        self.assertEqual(fork.prepare({})["min_p"], 0.005)
+        self.assertEqual(fork.basalt["model_options"]["spec"], 6)
+        self.assertEqual(fork.basalt["model_options"]["ram-reserve-mib"], 3072)
+        self.assertNotEqual(fork.endpoint, self.manager.models["chat"].endpoint)
+        self.assertEqual(self.control.initial("nemo", fork)["variant"], fork.engine)
+
     async def test_profile_lock_restore_and_rollback(self):
         m = self.manager
         original = m.models["chat"]

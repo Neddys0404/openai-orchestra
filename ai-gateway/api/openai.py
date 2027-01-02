@@ -398,3 +398,62 @@ async def list_models(request: Request):
         models.append({"id": profile, "object": "model", "owned_by": "ai-gateway"})
         known.add(profile)
     return {"object": "list", "data": models}
+
+
+class MessagesStream(ManagedStream):
+    """Close the native SSE connection even on an early client disconnect."""
+
+    def __init__(self, upstream, connection, name):
+        super().__init__(upstream.aiter_bytes(), name, "explicit")
+        self.connection = connection
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            with anyio.CancelScope(shield=True):
+                await self.connection.aclose()
+
+
+@router.post("/messages")
+async def anthropic_messages(request: Request):
+    """Preserve native Messages events and errors for explicit Basalt IDs."""
+    authorize(request)
+    try:
+        payload = await request.json()
+    except ValueError as exc:
+        raise HTTPException(400, "Expected a JSON object") from exc
+    if not isinstance(payload, dict) or not isinstance(payload.get("model"), str):
+        raise HTTPException(400, "Specify a Basalt model ID")
+    name = payload["model"]
+    connection = None
+    streaming = False
+    await _admit()
+    try:
+        model = model_manager.registry.get(name)
+        if not model.is_basalt:
+            raise HTTPException(400, "Messages requires a Basalt model ID")
+        body = model.prepare(payload)
+        endpoint = await model_manager.get_endpoint(name)
+        headers = model.headers()
+        headers["anthropic-version"] = request.headers.get("anthropic-version", "2023-06-01")
+        connection = httpx.AsyncClient(timeout=model.timeout, trust_env=False)
+        req = connection.build_request("POST", endpoint + "/messages", headers=headers, json=body)
+        result = await connection.send(req, stream=True)
+        if result.is_success and result.headers.get("content-type", "").startswith("text/event-stream"):
+            response = MessagesStream(result, connection, name)
+            streaming = True
+            return response
+        return Response(await result.aread(), status_code=result.status_code, media_type="application/json")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(503, str(exc)) from exc
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, "Basalt Messages request failed") from exc
+    finally:
+        if not streaming:
+            _release(name)
+            if connection:
+                with anyio.CancelScope(shield=True):
+                    await connection.aclose()
